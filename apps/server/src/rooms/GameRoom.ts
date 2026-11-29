@@ -18,7 +18,7 @@ interface Limiter {
 }
 
 export class GameRoom extends Room {
-  override maxClients = MISSION.MAX_PLAYERS;
+  override maxClients: number = MISSION.MAX_PLAYERS;
   world!: World;
   limitters = new Map<string, Map<string, Limiter>>();
   inputFlood = new Map<string, { windowStart: number; count: number }>();
@@ -37,7 +37,13 @@ export class GameRoom extends Room {
     if (liveRooms.size >= maxRooms()) {
       throw new Error("Server is at capacity — try again in a few minutes");
     }
-    this.world = new World();
+    this.world = new World(typeof _options.map === "string" ? _options.map : undefined);
+    // SOLO RUN: one player chaining rounds. The room is sealed to its owner —
+    // a second seat is refused by maxClients, so nobody can wander into a run.
+    if (_options.solo === true) {
+      this.maxClients = 1;
+      this.world.soloRun = true;
+    }
     // Production rooms always run the drive-in course (crew boards the van on
     // the old road, one random driver threads three gates in). The vitest
     // harness and the e2e server set LS_TEST_MODE, where rooms default to the
@@ -64,6 +70,9 @@ export class GameRoom extends Room {
       // e2e opts IN to the drive-in course per room (the test server defaults
       // it off so the rest of the suite keeps the direct scavenge start)
       if (_options.testArrive === true) this.world.arriveEnabled = true;
+      // test knob: start the solo ladder at a given round (skips the earlier rungs)
+      const round = Number(_options.testRound);
+      if (Number.isFinite(round) && round > 0) this.world.round = round;
     }
     this.setSimulationInterval(() => this.tick(), Math.round(1000 / TICK_HZ));
     this.setPatchRate(PATCH_MS);
@@ -144,16 +153,34 @@ export class GameRoom extends Room {
         p.ready = !p.ready;
         return;
       }
+      case "map": {
+        // host picks the next site from the crew room
+        if (w.phase !== "lobby" || !p.host) return;
+        if (!this.rateOk(client, "map", 0.4)) return;
+        if (typeof data.id === "string") w.setNextMap(data.id);
+        return;
+      }
       case "start": {
         if (w.phase !== "lobby" || !p.host) return;
         const all = [...w.players.values()];
-        if (!all.every((o) => o.connected && o.ready)) return;
+        // a solo run clocks in without the ready-up dance (there is nobody to wait for)
+        if (!w.soloRun && !all.every((o) => o.connected && o.ready)) return;
         w.startMission();
         return;
       }
       case "replay": {
         if (w.phase !== "results") return;
         if (!this.rateOk(client, "replay", 3)) return;
+        // solo: a cleared round rolls into the next one; a finished run (or a
+        // co-op shift) drops back at the gas stop
+        if (!w.nextRound()) w.returnToLobby();
+        return;
+      }
+      case "lobby": {
+        // solo: after a cleared round, swing by the gas stop before the next
+        // one instead of rolling straight in (keeps the run's ladder)
+        if (w.phase !== "results" || !w.soloRun) return;
+        if (!this.rateOk(client, "lobby", 3)) return;
         w.returnToLobby();
         return;
       }
@@ -310,7 +337,7 @@ export class GameRoom extends Room {
     const w = this.world;
     // seats: connected players + players inside the reconnect grace window
     const seated = [...w.players.values()].length;
-    if (seated >= MISSION.MAX_PLAYERS) {
+    if (seated >= this.maxClients) {
       throw new Error("Room is full");
     }
     // late join: clock in mid-shift (briefing/arrive/scavenge/escape, pull-away included)

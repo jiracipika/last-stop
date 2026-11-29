@@ -1,12 +1,18 @@
-// Builds the static 3D world from the shared handcrafted map data.
-// Everything is procedural low-poly geometry; surfaces use the seeded
-// procedural texture set from textures.ts (see docs/ART.md for the palette
-// and manifest). Lighting rule: warm = safety, cold = building interior,
+// Builds the static 3D world from the shared site data (packages/shared map.ts
+// + map-*.ts). Everything is procedural low-poly geometry; surfaces use the
+// seeded procedural texture set from textures.ts (see docs/ART.md for the
+// palette and manifest). Lighting rule: warm = safety, cold = building interior,
 // red = hazard.
+//
+// One instance renders ONE site. The geometry, floors, roofs, lights, plates
+// and clutter come from the site's data; the hand-placed furniture lives in the
+// per-site dressing builders at the bottom of this file. Engine.swapSite()
+// rebuilds the instance when a room opens on another site.
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {
-  WALL_BOXES, DOORS, doorAabb, PROPS, ROOMS, LAMPS, ROAD, GATE, MAP_BOUNDS, HIDE_SPOTS, mulberry32, type DoorDef, type PropDef,
+  mapById, doorAabb, mulberry32, WALL_T,
+  type DoorDef, type PropDef, type MapDef, type Theme, type HideSpot,
 } from "@last-stop/shared";
 import { buildTextures, PAL, type Tex } from "./textures.js";
 
@@ -47,10 +53,28 @@ const STORM_FLASH_PEAK = 2.2;
 const STORM_FLASH_GAP_MIN = 8; // seconds between flashes
 const STORM_FLASH_GAP_MAX = 25;
 
-// light-cull radius multiplier (see cullLights); the Low tier halves it so
-// weak GPUs light fewer pixels per frame
-const CULL_SCALE_FULL = 3.4;
-const CULL_SCALE_LOW = 1.7;
+/** how many non-essential point lights may be on at once (see cullLights);
+ *  the Low tier keeps fewer so weak GPUs light fewer pixels per frame */
+const LIGHT_BUDGET_FULL = 14;
+const LIGHT_BUDGET_LOW = 8;
+
+// junker door / lid timing: the leaf stands open while you climb in, then
+// latches shut behind you; it opens again to let you out and closes after.
+const HIDE_OPEN_S = 0.9;
+const HIDE_EXIT_S = 1.1;
+
+type HideMode = "closed" | "enter" | "settle" | "exit";
+
+interface HideDoor {
+  group: THREE.Group;
+  kind: HideSpot["kind"];
+  baseYaw: number;
+  dome: THREE.PointLight | null;
+  /** someone is tucked in this spot right now (replicated player state) */
+  occupied: boolean;
+  mode: HideMode;
+  t: number;
+}
 
 export class World3D {
   group = new THREE.Group();
@@ -58,12 +82,15 @@ export class World3D {
   gateGroup = new THREE.Group();
   lamps: { light: THREE.PointLight; head: THREE.Mesh }[] = [];
   signGroup: THREE.Group | null = null;
+  /** the site this instance renders */
+  map: MapDef;
 
   private tex: Tex;
   /** shared texture kit (the van borrows vanPaint + decals from it) */
   get textureKit(): Tex {
     return this.tex;
   }
+  private kit = new Set<THREE.Texture>();
   private managed: ManagedLight[] = [];
   private flickers: Flicker[] = [];
   private fan: THREE.Group | null = null;
@@ -72,7 +99,7 @@ export class World3D {
   private poweredPools: THREE.Mesh[] = [];
   private signMaterial: THREE.MeshBasicMaterial | null = null;
   private lowQuality = false;
-  private cullScale = CULL_SCALE_FULL;
+  private lightBudget = LIGHT_BUDGET_FULL;
   // storm atmosphere (STORM CELL modifier)
   private stormLight: THREE.HemisphereLight | null = null;
   private stormOn = false;
@@ -86,9 +113,41 @@ export class World3D {
   private disposables: { geo?: THREE.BufferGeometry; mat?: THREE.Material; tex?: THREE.Texture }[] = [];
   /** static scenery tagged during the build; bakeStatic() merges it per material family */
   private staticParts: THREE.Mesh[] = [];
+  private hideDoors = new Map<string, HideDoor>();
 
-  constructor() {
+  constructor(mapId?: string) {
+    this.map = mapById(mapId);
     this.tex = buildTextures();
+    for (const t of Object.values(this.tex)) if (t instanceof THREE.Texture) this.kit.add(t);
+    this.build();
+  }
+
+  /** Swap the whole lot to another site. The texture kit survives (the van
+   *  and cart borrow from it); the caller re-adds `this.group` to its scene. */
+  load(mapId: string): boolean {
+    const next = mapById(mapId);
+    if (next === this.map) return false;
+    this.dispose();
+    this.map = next;
+    this.group = new THREE.Group();
+    this.doorViews = [];
+    this.lamps = [];
+    this.gateGroup = new THREE.Group();
+    this.signGroup = null;
+    this.managed = [];
+    this.flickers = [];
+    this.fan = null;
+    this.dust = [];
+    this.poweredPools = [];
+    this.signMaterial = null;
+    this.staticParts = [];
+    this.hideDoors.clear();
+    this.disposables = [];
+    this.build();
+    return true;
+  }
+
+  private build(): void {
     this.buildGround();
     this.buildWalls();
     this.buildRoomsAndRoofs();
@@ -106,6 +165,7 @@ export class World3D {
     // fold every tagged static mesh into one draw call per material family
     this.bakeStatic();
     for (const flicker of this.flickers) flicker.color = flicker.mat?.color.clone();
+    this.setQuality(this.lowQuality ? "low" : "high");
   }
 
   // ------------------------------------------------------------------ helpers
@@ -115,10 +175,21 @@ export class World3D {
     return m;
   }
 
-  private solid(color: number, flat = false): THREE.MeshLambertMaterial {
+  private solid(color: number | string, flat = false): THREE.MeshLambertMaterial {
     const m = new THREE.MeshLambertMaterial({ color, flatShading: flat });
     this.disposables.push({ mat: m });
     return m;
+  }
+
+  private basic(color: number | string): THREE.MeshBasicMaterial {
+    const m = new THREE.MeshBasicMaterial({ color });
+    this.disposables.push({ mat: m });
+    return m;
+  }
+
+  /** unlit, semi-emissive glass (dark window panes, dead TV screens) */
+  private glassDark(color = 0x0e151d): THREE.MeshBasicMaterial {
+    return this.basic(color);
   }
 
   private box(w: number, h: number, d: number, mat: THREE.Material, x: number, y: number, z: number): THREE.Mesh {
@@ -139,6 +210,14 @@ export class World3D {
   private smesh<T extends THREE.Mesh>(m: T): T {
     this.staticParts.push(m);
     return m;
+  }
+
+  /** static cylinder standing on its base at (x, y, z) */
+  private scyl(r: number, h: number, mat: THREE.Material, x: number, y: number, z: number, seg = 10): THREE.Mesh {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, seg), mat);
+    m.position.set(x, y, z);
+    this.disposables.push({ geo: m.geometry });
+    return this.smesh(m);
   }
 
   // -------------------------------------------------------------- static bake
@@ -211,10 +290,18 @@ export class World3D {
       // bake tint into vertex colors; src.color is already linear working space
       const n = geo.getAttribute("position").count;
       const colors = new Float32Array(n * 3);
+      // Indoor grade: nothing casts shadows, so the scene-wide night fill and
+      // the moon would leak straight through the roofs and light every room
+      // like noon. Scenery standing inside a room gets its tint halved, which
+      // hands the interior back to its own tubes and bulbs.
+      const px = mesh.position.x;
+      const pz = mesh.position.z;
+      const indoor = this.map.rooms.some((r) => px > r.x0 - 0.2 && px < r.x1 + 0.2 && pz > r.z0 - 0.2 && pz < r.z1 + 0.2);
+      const grade = indoor ? 0.5 : 1;
       for (let i = 0; i < n; i++) {
-        colors[i * 3] = src.color.r;
-        colors[i * 3 + 1] = src.color.g;
-        colors[i * 3 + 2] = src.color.b;
+        colors[i * 3] = src.color.r * grade;
+        colors[i * 3 + 1] = src.color.g * grade;
+        colors[i * 3 + 2] = src.color.b * grade;
       }
       geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
       bucket.geos.push(geo);
@@ -252,30 +339,71 @@ export class World3D {
     return m;
   }
 
+  /** Unlit text panel whose canvas matches the plane's aspect ratio, so the
+   *  letters keep their proportions at any size (decal() is always square). */
+  private textPanel(
+    lines: { text: string; color: string; fy: number; fh: number }[],
+    w: number, h: number, x: number, y: number, z: number,
+    rotY = 0, bg = "", opacity = 1,
+  ): THREE.Mesh {
+    const cw = 512;
+    const ch = Math.max(32, Math.round((cw * h) / w));
+    const c = document.createElement("canvas");
+    c.width = cw;
+    c.height = ch;
+    const ctx = c.getContext("2d")!;
+    if (bg) {
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, cw, ch);
+    }
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const l of lines) {
+      ctx.font = `bold ${Math.round(ch * l.fh)}px monospace`;
+      ctx.fillStyle = l.color;
+      ctx.fillText(l.text, cw / 2, ch * l.fy);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    const m = this.decalPlane(tex, w, h, x, y, z, rotY);
+    (m.material as THREE.MeshBasicMaterial).opacity = opacity;
+    return m;
+  }
+
+  private get theme(): Theme {
+    return this.map.theme;
+  }
+
   // ------------------------------------------------------------------ ground
   private buildGround(): void {
+    const th = this.theme;
+    const road = this.map.road;
     // asphalt lot (6 m per texture tile keeps texel density consistent everywhere)
     const lotMat = this.mat(this.tex.rep(this.tex.asphalt, 70 / 6, 54 / 6));
     this.group.add(this.sbox(70, 0.1, 54, lotMat, 0, -0.05, 0));
-    const roadMat = this.mat(this.tex.rep(this.tex.asphalt, (ROAD.x1 - ROAD.x0 + 36) / 6, (ROAD.z1 - ROAD.z0) / 6));
-    this.group.add(this.sbox(ROAD.x1 - ROAD.x0 + 36, 0.1, ROAD.z1 - ROAD.z0 - 0.4, roadMat, ROAD.x0 + (ROAD.x1 - ROAD.x0) / 2 - 18, -0.045, 11));
-    // center dashes + faded stall lines (paint sits on the asphalt)
+    const roadW = road.x1 - road.x0 + 36;
+    const roadMat = this.mat(this.tex.rep(this.tex.asphalt, roadW / 6, (road.z1 - road.z0) / 6));
+    const roadCz = (road.z0 + road.z1) / 2;
+    this.group.add(this.sbox(roadW, 0.1, road.z1 - road.z0 - 0.4, roadMat, road.x0 + (road.x1 - road.x0) / 2 - 18, -0.045, roadCz));
+    // center dashes + painted stall lines (paint sits on the asphalt)
     const paint = this.solid(0x8a8064);
-    for (let x = -66; x < -30; x += 5) {
-      this.group.add(this.sbox(2.2, 0.02, 0.16, paint, x, 0.03, 11));
+    for (let x = road.x0 + 4; x < road.x1 + 4; x += 5) {
+      this.group.add(this.sbox(2.2, 0.02, 0.16, paint, x, 0.03, roadCz));
     }
-    for (const [bx, bz] of [[-8, 6], [4, 6], [16, 6], [-8, 17], [4, 17]] as [number, number][]) {
-      this.group.add(this.sbox(0.14, 0.02, 3.2, paint, bx - 1.5, 0.03, bz + 1.9));
-      this.group.add(this.sbox(0.14, 0.02, 3.2, paint, bx + 1.5, 0.03, bz + 1.9));
+    for (const s of th.stalls) {
+      this.group.add(this.sbox(0.14, 0.02, 3.2, paint, s.x - 1.5, 0.03, s.z + 1.9));
+      this.group.add(this.sbox(0.14, 0.02, 3.2, paint, s.x + 1.5, 0.03, s.z + 1.9));
     }
-    // gravel yards
-    const gravelMat = this.mat(this.tex.rep(this.tex.gravel, 12 / 5, 26 / 5));
-    this.group.add(this.sbox(12, 0.06, 26, gravelMat, -28, 0.0, -8));
-    this.group.add(this.sbox(6, 0.06, 22, this.mat(this.tex.rep(this.tex.gravel, 6 / 5, 22 / 5)), 32, 0.0, -10));
+    // gravel / dirt yards
+    for (const g of th.gravel ?? []) {
+      const mat = this.mat(this.tex.rep(this.tex.gravel, Math.max(1, Math.round(g.w / 5)), Math.max(1, Math.round(g.d / 5))));
+      this.group.add(this.sbox(g.w, 0.06, g.d, mat, g.x, 0.0, g.z));
+    }
     // parking bumpers
     const bump = this.solid(0x3a3d42);
-    for (const [bx, bz] of [[-8, 6], [4, 6], [16, 6], [-8, 17], [4, 17]] as [number, number][]) {
-      this.group.add(this.sbox(2.4, 0.14, 0.5, bump, bx, 0.07, bz));
+    for (const s of th.stalls) {
+      this.group.add(this.sbox(2.4, 0.14, 0.5, bump, s.x, 0.07, s.z));
     }
     // The wet lot reads in motion through specular patches under the lamps.
     // Merge the puddles into one draw call and keep them above the asphalt.
@@ -298,23 +426,21 @@ export class World3D {
     const puddleMaterial = new THREE.MeshPhongMaterial({
       map: puddleMap, color: 0xb2bac1, specular: 0x8c9dba, shininess: 32, transparent: true, depthWrite: false,
     });
-    const placements = [
-      [-18.7, 3.3, 5.5, 2.6, 0.4], [-10.6, 9.3, 4.6, 2.8, 1.7], [2.6, 16.8, 3.9, 2.7, 0.6],
-      [6.7, -4.6, 3.8, 2.6, 2.3], [19.3, 2.6, 5.1, 3.0, 0.4], [24.4, -2.3, 4.6, 2.4, 1.5],
-      [-25.3, 14.0, 6.4, 3.7, 2.3], [-30.1, 10.9, 4.7, 2.4, 1.4], [5.7, 7.5, 2.7, 1.9, 0.9],
-    ] as const;
-    const planes = placements.map(([x, z, width, depth, angle]) =>
-      new THREE.PlaneGeometry(width, depth).rotateX(-Math.PI / 2).rotateY(angle).translate(x, 0.024, z),
+    const planes = th.puddles.map(({ x, z, w, d, rot }) =>
+      new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2).rotateY(rot).translate(x, 0.024, z),
     );
-    const puddles = mergeGeometries(planes);
-    for (const plane of planes) plane.dispose();
-    this.group.add(new THREE.Mesh(puddles, puddleMaterial));
-    this.disposables.push({ geo: puddles, mat: puddleMaterial, tex: puddleMap });
-
-    // oil stains near the dead car + dumpster
-    const oil = (x: number, z: number, s: number) =>
-      this.decalPlane(this.tex.decal(256, (ctx, sz) => {
-        const rnd = mulberry32(Math.floor(x * 31 + z * 7));
+    if (planes.length) {
+      const puddles = mergeGeometries(planes);
+      for (const plane of planes) plane.dispose();
+      if (puddles) {
+        this.group.add(new THREE.Mesh(puddles, puddleMaterial));
+        this.disposables.push({ geo: puddles, mat: puddleMaterial, tex: puddleMap });
+      }
+    }
+    // oil stains under the wrecks
+    for (const { x, z, s } of th.oil) {
+      const tex = this.tex.decal(256, (ctx, sz) => {
+        const rnd = mulberry32(Math.floor(Math.abs(x) * 31 + Math.abs(z) * 7));
         for (let i = 0; i < 5; i++) {
           const g = ctx.createRadialGradient(sz / 2 + (rnd() - 0.5) * sz * 0.3, sz / 2 + (rnd() - 0.5) * sz * 0.3, 4, sz / 2, sz / 2, sz * (0.2 + rnd() * 0.25));
           g.addColorStop(0, "rgba(8,10,10,0.75)");
@@ -323,10 +449,9 @@ export class World3D {
           ctx.fillStyle = g;
           ctx.fillRect(0, 0, sz, sz);
         }
-      }), s, s, x, 0.028, z, 0);
-    oil(-9, 1.6, 3.2);
-    oil(13, -19, 2.6);
-    oil(23, -12, 4.2); // garage floor gets the big one
+      });
+      this.decalPlane(tex, s, s, x, 0.028, z, 0);
+    }
   }
 
   // ------------------------------------------------------------------ walls
@@ -347,7 +472,7 @@ export class World3D {
     const garageMat = this.mat(this.tex.garageSteel);
     const fenceMat = this.solid(0x2a2c31);
     const railMat = this.mat(this.tex.wood, 0x9a8a76);
-    for (const w of WALL_BOXES) {
+    for (const w of this.map.wallBoxes) {
       const { x0, z0, x1, z1 } = w.aabb;
       const width = x1 - x0;
       const depth = z1 - z0;
@@ -355,6 +480,7 @@ export class World3D {
       const cz = (z0 + z1) / 2;
       const along = Math.max(width, depth);
       const isGarage = w.kind === "wall" && w.h > 3.5;
+      const isScreen = w.kind === "screen";
       const mat =
         w.kind === "wall"
           ? isGarage
@@ -362,55 +488,110 @@ export class World3D {
               ? tiledWallMat(this.tex.garageSteel, along, 3)
               : garageMat
             : tiledWallMat(this.tex.plaster, along, 4)
-          : w.kind === "rail"
-            ? railMat
-            : fenceMat;
+          : isScreen
+            ? this.mat(this.tex.concrete, 0xd6dad2)
+            : w.kind === "rail"
+              ? railMat
+              : fenceMat;
       this.group.add(this.sbox(width, w.h, depth, mat, cx, w.h / 2, cz));
       if (w.kind === "fence") {
+        // chain-link read: rails top and bottom + posts every 4 m
         const post = this.solid(0x232529);
         const alongFence = width > depth;
         const len = alongFence ? width : depth;
-        for (let d = 0; d < len; d += 4) {
+        const rail = this.solid(0x3a3d44);
+        for (const ry of [w.h - 0.06, 0.12]) {
+          if (alongFence) this.group.add(this.sbox(len, 0.07, 0.07, rail, cx, ry, cz));
+          else this.group.add(this.sbox(0.07, 0.07, len, rail, cx, ry, cz));
+        }
+        for (let d = 0; d <= len; d += 4) {
           const px = alongFence ? x0 + d : cx;
           const pz = alongFence ? cz : z0 + d;
           this.group.add(this.sbox(0.14, w.h + 0.15, 0.14, post, px, (w.h + 0.15) / 2, pz));
         }
+      } else if (isScreen) {
+        this.buildScreenTower(cx, cz, width, w.h);
       }
     }
   }
 
+  /** The drive-in's screen slab: painted face, a faded title, steel legs and
+   *  back-braces so it reads as a built thing from the field. */
+  private buildScreenTower(cx: number, cz: number, width: number, h: number): void {
+    const faceZ = cz + WALL_T / 2 + 0.01;
+    const steel = this.solid(0x3a3f45);
+    const leg = Math.max(3, Math.round(width / 4));
+    for (let i = 0; i <= leg; i++) {
+      const x = cx - width / 2 + (width / leg) * i;
+      this.group.add(this.sbox(0.3, h + 0.3, 0.3, steel, x, (h + 0.3) / 2, cz - 0.5));
+      // diagonal brace back to the ground (a tilted box: the bake keeps rotation)
+      const brace = this.box(0.2, 5.4, 0.2, steel, x, (h * 0.62) / 2, cz - 0.5 - 1.25);
+      brace.rotation.x = -0.42;
+      this.smesh(brace);
+    }
+    this.group.add(this.sbox(width + 0.2, 0.25, 0.5, steel, cx, h + 0.12, cz));
+    // the title is still up there, faded
+    this.textPanel(
+      [
+        { text: "STARLITE", color: "#d8d2c0", fy: 0.4, fh: 0.46 },
+        { text: "Closed for the season", color: "#b3a688", fy: 0.8, fh: 0.16 },
+      ],
+      width * 0.72, 3.6, cx, h * 0.56, faceZ, 0, "", 0.55,
+    );
+  }
+
   // ------------------------------------------------------------------ rooms
   private buildRoomsAndRoofs(): void {
-    ROOMS.forEach((room, i) => {
+    this.map.rooms.forEach((room, i) => {
       const w = room.x1 - room.x0;
       const d = room.z1 - room.z0;
+      const floor = room.floor ?? (room.id === "GAR"
+        ? "garage"
+        : ["LAU", "MAI", "BOI", "STO"].includes(room.id)
+          ? "concrete"
+          : room.id === "COR" ? "vinyl" : i % 2 === 0 ? "carpet" : "vinyl");
       let mat: THREE.MeshLambertMaterial;
-      if (room.id === "GAR") mat = this.mat(this.tex.rep(this.tex.concrete, w / 4, d / 4), 0x8f9294);
-      else if (["LAU", "MAI", "BOI", "STO"].includes(room.id)) mat = this.mat(this.tex.rep(this.tex.concrete, w / 4, d / 4), 0xb8b0a4);
-      else if (room.id === "COR") mat = this.mat(this.tex.rep(this.tex.vinyl, w / 4, d / 4));
-      else mat = this.mat(this.tex.rep(i % 2 === 0 ? this.tex.carpet : this.tex.vinyl, w / 4, d / 4), 0xc8c2b4);
+      if (floor === "garage") mat = this.mat(this.tex.rep(this.tex.concrete, w / 4, d / 4), 0x8f9294);
+      else if (floor === "concrete") mat = this.mat(this.tex.rep(this.tex.concrete, w / 4, d / 4), 0xb8b0a4);
+      else if (floor === "vinyl") mat = this.mat(this.tex.rep(this.tex.vinyl, w / 4, d / 4));
+      else mat = this.mat(this.tex.rep(this.tex.carpet, w / 4, d / 4), 0xc8c2b4);
       this.group.add(this.sbox(w, 0.06, d, mat, (room.x0 + room.x1) / 2, 0.03, (room.z0 + room.z1) / 2));
     });
-    // walkway floor
-    this.group.add(this.sbox(32, 0.08, 3, this.mat(this.tex.rep(this.tex.concrete, 8, 0.8), 0xa8a49a), -6, 0.04, -6.5));
+    const th = this.theme;
+    // walkway floor + awning + posts
+    if (th.awning) {
+      const a = th.awning;
+      this.group.add(this.sbox(a.w - 0.6, 0.08, 3, this.mat(this.tex.rep(this.tex.concrete, 8, 0.8), 0xa8a49a), a.x, 0.04, a.z));
+      this.group.add(this.sbox(a.w, 0.22, a.d, this.solid(0x2b2830), a.x, a.y, a.z));
+      for (const px of a.posts) {
+        this.group.add(this.sbox(0.16, a.y - 0.1, 0.16, this.solid(0x35313a), px, (a.y - 0.1) / 2, a.z - 1.4));
+      }
+    }
     // roofs
-    const roofMat1 = this.mat(this.tex.rep(this.tex.corrugated, 16, 9));
-    this.group.add(this.sbox(33, 0.35, 18, roofMat1, -6, 3.35, -16));
-    this.group.add(this.sbox(15.4, 0.4, 17, this.mat(this.tex.rep(this.tex.corrugated, 7.7, 8.5)), 23, 4.15, -12));
-    // walkway awning + posts
-    this.group.add(this.sbox(32.6, 0.22, 3.4, this.solid(0x2b2830), -6, 3.05, -6.5));
-    for (const px of [-22, -14, -6, 2, 10]) {
-      this.group.add(this.sbox(0.16, 3, 0.16, this.solid(0x35313a), px, 1.5, -7.9));
+    for (const r of th.roofs) {
+      this.group.add(this.sbox(r.w, r.h, r.d, this.mat(this.tex.rep(this.tex.corrugated, r.w / 2, r.d / 2)), r.x, r.y, r.z));
     }
     // windows on the front wall: dark glass + cream frames
-    const glass = new THREE.MeshBasicMaterial({ color: 0x0e151d });
-    this.disposables.push({ mat: glass });
+    const glass = this.glassDark();
     const frame = this.solid(0x8d8067);
-    for (const wx of [-20, -13, -6, 0.5, 5]) {
-      this.group.add(this.sbox(1.9, 1.35, 0.1, frame, wx, 1.9, -7.8));
-      this.group.add(this.sbox(1.6, 1.1, 0.06, glass, wx, 1.9, -7.82));
-      this.group.add(this.sbox(0.08, 1.1, 0.04, frame, wx, 1.9, -7.86));
-      this.group.add(this.sbox(1.6, 0.07, 0.04, frame, wx, 1.9, -7.86));
+    for (const win of th.windows) {
+      const ww = win.w ?? 1.9;
+      const wh = win.h ?? 1.35;
+      const y = win.y ?? 1.9;
+      const off = (WALL_T / 2 + 0.02) * win.face;
+      if (win.axis === "x") {
+        const z = win.z + off;
+        this.group.add(this.sbox(ww, wh, 0.1, frame, win.x, y, z));
+        this.group.add(this.sbox(ww - 0.3, wh - 0.25, 0.06, glass, win.x, y, z + 0.02 * win.face));
+        this.group.add(this.sbox(0.08, wh - 0.25, 0.04, frame, win.x, y, z + 0.06 * win.face));
+        this.group.add(this.sbox(ww - 0.3, 0.07, 0.04, frame, win.x, y, z + 0.06 * win.face));
+      } else {
+        const x = win.x + off;
+        this.group.add(this.sbox(0.1, wh, ww, frame, x, y, win.z));
+        this.group.add(this.sbox(0.06, wh - 0.25, ww - 0.3, glass, x + 0.02 * win.face, y, win.z));
+        this.group.add(this.sbox(0.04, wh - 0.25, 0.08, frame, x + 0.06 * win.face, y, win.z));
+        this.group.add(this.sbox(0.04, 0.07, ww - 0.3, frame, x + 0.06 * win.face, y, win.z));
+      }
     }
   }
 
@@ -418,7 +599,7 @@ export class World3D {
   private buildDoors(): void {
     const doorMat = this.mat(this.tex.wood);
     const brass = this.solid(0xb9975a);
-    for (const def of DOORS) {
+    for (const def of this.map.doors) {
       const a = doorAabb(def);
       const width = def.w;
       const g = new THREE.Group();
@@ -436,29 +617,33 @@ export class World3D {
       this.doorViews.push({ def, group: g, open: def.startOpen });
       this.setDoor(this.doorViews.length - 1, def.startOpen, true);
     }
-    // room numbers + corridor plates (findable doors > identical doors)
-    const num = (n: string) => this.tex.decal(128, (ctx, sz) => {
-      ctx.fillStyle = PAL.cream;
-      ctx.fillRect(sz * 0.1, sz * 0.25, sz * 0.8, sz * 0.5);
-      ctx.fillStyle = "#2a2118";
-      ctx.font = `bold ${sz * 0.42}px monospace`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(n, sz / 2, sz / 2 + 2);
-    });
-    const front = [["1", -19.4], ["2", -12.4], ["3", -5.4], ["4", 1.1]] as [string, number][];
-    for (const [n, x] of front) this.decalPlane(num(n), 0.42, 0.42, x, 1.75, -7.83, 0);
-    const plates: [string, string][] = [["LAUNDRY", "-18.9"], ["MAINT", "-10.9"], ["BOILER", "-2.9"], ["STORAGE", "5.1"]];
-    const plateTex = (t: string) => this.tex.decal(256, (ctx, sz) => {
-      ctx.fillStyle = PAL.teal;
-      ctx.fillRect(0, sz * 0.3, sz, sz * 0.4);
-      ctx.fillStyle = "#d8d2c0";
-      ctx.font = `bold ${sz * 0.19}px monospace`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(t, sz / 2, sz / 2);
-    });
-    for (const [t, xs] of plates) this.decalPlane(plateTex(t), 1.15, 0.34, Number(xs) - 0.35, 1.95, -17.83, 0);
+    // room numbers + corridor plates (findable doors > identical doors).
+    // The type shrinks to fit the plate so long names never run off the edge.
+    for (const p of this.theme.plates) {
+      const text = p.text;
+      const w = p.w ?? 1.15;
+      const h = p.h ?? 0.34;
+      const tex = p.style === "number"
+        ? this.tex.decal(128, (ctx, sz) => {
+          ctx.fillStyle = PAL.cream;
+          ctx.fillRect(sz * 0.1, sz * 0.25, sz * 0.8, sz * 0.5);
+          ctx.fillStyle = "#2a2118";
+          ctx.font = `bold ${sz * 0.42}px monospace`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(text, sz / 2, sz / 2 + 2);
+        })
+        : this.tex.decal(256, (ctx, sz) => {
+          ctx.fillStyle = PAL.teal;
+          ctx.fillRect(0, sz * 0.3, sz, sz * 0.4);
+          ctx.fillStyle = "#d8d2c0";
+          ctx.font = `bold ${Math.min(sz * 0.19, (sz * 0.86) / (text.length * 0.62))}px monospace`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(text, sz / 2, sz / 2 + 1);
+        });
+      this.decalPlane(tex, w, h, p.x, p.y, p.z, p.rotY ?? 0);
+    }
   }
 
   setDoor(idx: number, open: boolean, instant = false): void {
@@ -472,6 +657,7 @@ export class World3D {
 
   // ------------------------------------------------------------------ gate
   private buildGate(): void {
+    const GATE = this.map.gate;
     const mat = this.mat(this.tex.metalWorn, 0xb0a89a);
     const bar = this.box(GATE.z1 - GATE.z0, 0.5, 0.22, mat, 0, 0, 0);
     const bar2 = this.box(GATE.z1 - GATE.z0, 0.5, 0.22, mat, 0, 1.4, 0);
@@ -483,8 +669,7 @@ export class World3D {
     this.gateGroup.position.set(GATE.x + 0.4, 0, (GATE.z0 + GATE.z1) / 2);
     this.group.add(this.gateGroup);
     // hazard-red gate lamps — the recognizable EXIT
-    const lampMat = new THREE.MeshBasicMaterial({ color: PAL.red });
-    this.disposables.push({ mat: lampMat });
+    const lampMat = this.basic(PAL.red);
     this.group.add(this.sbox(0.3, 0.3, 0.3, lampMat, GATE.x + 0.3, 3.4, GATE.z0 - 0.4));
     this.group.add(this.sbox(0.3, 0.3, 0.3, lampMat, GATE.x + 0.3, 3.4, GATE.z1 + 0.4));
     this.flickers.push({ light: this.pointLight(0xb63d35, 5, 9, GATE.x + 0.6, 3.2, GATE.z0 - 0.2, true), mat: null, base: 5, style: 3, seed: 7 });
@@ -493,28 +678,76 @@ export class World3D {
 
   // ------------------------------------------------------------------ props
   private buildProps(): void {
-    const rust = this.mat(this.tex.metalWorn, 0xa98a72);
-    for (const p of PROPS) {
+    for (const p of this.map.props) {
       switch (p.kind) {
         case "vending": {
           this.group.add(this.sbox(p.w, 1.9, p.d, this.mat(this.tex.metalWorn, 0x8a3030), p.x, 0.95, p.z));
-          const face = new THREE.MeshBasicMaterial({ color: 0x2a3d55 });
-          this.disposables.push({ mat: face });
+          const face = this.glassDark(0x2a3d55);
           this.group.add(this.sbox(p.w - 0.2, 1.2, 0.05, face, p.x, 1.15, p.z + p.d / 2 + 0.03));
           break;
         }
         case "car":
-          // two junkers, told apart by world position (map.ts): the
-          // front-yard sedan (x < 0) hides players in its cabin, the
-          // south-fence one in its trunk
-          if (p.x < 0) this.buildFrontYardSedan(p);
+          // a sedan is a cabin hide spot when a "car" hide spot sits on it,
+          // otherwise a trunk junker (the sedan builders below)
+          if (this.hideSpotOn(p)?.kind === "car") this.buildFrontYardSedan(p);
           else this.buildSouthFenceSedan(p);
+          break;
+        case "truck":
+          this.buildPickup(p);
+          break;
+        case "rv":
+          this.buildRv(p);
+          break;
+        case "booth": {
+          // ticket booth by the gate: cream clapboard, one lit ticket window
+          this.group.add(this.sbox(p.w, 2.3, p.d, this.mat(this.tex.wood, 0xcfc6ae), p.x, 1.15, p.z));
+          this.group.add(this.sbox(p.w + 0.3, 0.16, p.d + 0.3, this.mat(this.tex.metalWorn, 0x6a6258), p.x, 2.38, p.z));
+          this.group.add(this.sbox(p.w + 0.1, 0.5, p.d + 0.1, this.mat(this.tex.metalWorn, 0x8a4a3a), p.x, 0.25, p.z));
+          this.group.add(this.sbox(p.w - 0.3, 0.7, 0.05, this.glassDark(0x9fd8c8), p.x, 1.45, p.z + p.d / 2 + 0.03));
+          this.group.add(this.sbox(p.w - 0.2, 0.08, 0.3, this.mat(this.tex.wood), p.x, 1.05, p.z + p.d / 2 + 0.12));
+          this.pointLight(0x9fd8c8, 4, 6, p.x, 1.5, p.z + p.d / 2 + 0.5, false);
+          break;
+        }
+        case "tower": {
+          // projection tower: four legs, a cabin, a ladder
+          const steel = this.solid(0x3a3f45);
+          const alu = this.mat(this.tex.corrugated);
+          const hw = p.w / 2 - 0.08;
+          for (const [sx, sz] of [[-1, -1], [-1, 1], [1, -1], [1, 1]] as [number, number][]) {
+            this.group.add(this.sbox(0.14, 3.7, 0.14, steel, p.x + sx * hw, 1.85, p.z + sz * p.d / 2 * 0.9));
+          }
+          for (const y of [1.2, 2.4, 3.5]) {
+            this.group.add(this.sbox(p.w, 0.08, 0.08, steel, p.x, y, p.z - p.d / 2 * 0.9));
+            this.group.add(this.sbox(p.w, 0.08, 0.08, steel, p.x, y, p.z + p.d / 2 * 0.9));
+          }
+          this.group.add(this.sbox(p.w + 0.4, 1.25, p.d + 0.4, alu, p.x, 4.35, p.z));
+          this.group.add(this.sbox(p.w + 0.5, 0.1, p.d + 0.5, steel, p.x, 5.02, p.z));
+          this.group.add(this.sbox(0.6, 0.4, 0.05, this.glassDark(0x1a2a33), p.x, 4.4, p.z + p.d / 2 + 0.23));
+          for (let y = 0.4; y < 3.6; y += 0.45) this.group.add(this.sbox(0.5, 0.05, 0.05, steel, p.x, y, p.z + p.d / 2 + 0.06));
+          this.group.add(this.sbox(0.16, 0.16, 0.16, this.basic(0xb63d35), p.x, 5.16, p.z));
+          break;
+        }
+        case "dome": {
+          // playground climbing dome: wireframe hemisphere (not merged — it is
+          // the only wireframe material in the scene)
+          const m = new THREE.Mesh(
+            new THREE.SphereGeometry(p.w / 2, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2),
+            new THREE.MeshLambertMaterial({ color: 0x7d929c, wireframe: true }),
+          );
+          m.position.set(p.x, 0.05, p.z);
+          this.disposables.push({ geo: m.geometry, mat: m.material as THREE.Material });
+          this.group.add(m);
+          break;
+        }
+        case "counter":
+          this.group.add(this.sbox(p.w, 0.08, p.d, this.mat(this.tex.metalWorn, 0x9aa0a8), p.x, 0.92, p.z));
+          this.group.add(this.sbox(p.w - 0.3, 0.88, p.d - 0.2, this.mat(this.tex.metalWorn, 0x6a6258), p.x, 0.44, p.z));
           break;
         case "dumpster": {
           this.group.add(this.sbox(p.w, 1.1, p.d, this.mat(this.tex.metalWorn, 0x3d5a44), p.x, 0.55, p.z));
           // a dumpster that is a hide spot gets its animated lid from
           // buildHideSpotDoors instead of this static top
-          const isHide = HIDE_SPOTS.some((h) => h.kind === "trunk" && Math.abs(h.x - p.x) < 0.5 && Math.abs(h.z - p.z) < 0.5);
+          const isHide = !!this.hideSpotOn(p);
           if (isHide) {
             // dark muck so looking in under the tipped lid reads as garbage
             this.group.add(this.sbox(p.w - 0.2, 0.04, p.d - 0.2, this.solid(0x1c211c), p.x, 1.08, p.z));
@@ -523,11 +756,31 @@ export class World3D {
           }
           break;
         }
-        case "boilerTank": {
-          const t = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 2.4, 10), rust);
-          t.position.set(p.x, 1.2, p.z);
-          this.disposables.push({ geo: t.geometry });
-          this.group.add(this.smesh(t));
+        case "boilerTank":
+        case "generator": {
+          if (p.kind === "boilerTank") {
+            this.scyl(1.1, 2.4, this.mat(this.tex.metalWorn, 0xa98a72), p.x, 1.2, p.z);
+          } else {
+            this.group.add(this.sbox(p.w, 0.9, p.d, this.mat(this.tex.metalWorn, 0x5c6a3d), p.x, 0.45, p.z));
+            this.group.add(this.sbox(p.w * 0.9, 0.06, p.d * 0.9, this.mat(this.tex.metalWorn, 0x3a3f45), p.x, 0.93, p.z));
+            this.scyl(0.3, 1.0, this.solid(0x2a2c30), p.x + p.w * 0.25, 1.25, p.z, 8).rotation.z = Math.PI / 2;
+            this.group.add(this.sbox(0.14, 0.14, 0.14, this.basic(PAL.red), p.x - p.w * 0.3, 1.0, p.z + p.d / 2 + 0.04));
+          }
+          break;
+        }
+        case "projector": {
+          // the booth's projector: a plinth, two upright reels
+          this.group.add(this.sbox(p.w, 0.75, p.d, this.solid(0x2a2c30), p.x, 0.38, p.z));
+          const steel = this.mat(this.tex.metalWorn, 0x8a8478);
+          for (const dx of [-0.28, 0.28]) {
+            const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.05, 14), steel);
+            reel.rotation.x = Math.PI / 2;
+            reel.position.set(p.x + dx, 1.28, p.z);
+            this.disposables.push({ geo: reel.geometry });
+            this.group.add(this.smesh(reel));
+            this.group.add(this.sbox(0.05, 0.42, 0.05, steel, p.x + dx, 0.98, p.z));
+          }
+          this.group.add(this.sbox(0.5, 0.3, 0.4, this.mat(this.tex.metalWorn, 0x6a6258), p.x, 0.9, p.z + 0.1));
           break;
         }
         case "workbench":
@@ -538,16 +791,19 @@ export class World3D {
           for (const hy of [0.5, 1.1, 1.7]) {
             this.group.add(this.sbox(p.w, 0.08, p.d, this.mat(this.tex.metalWorn, 0x7c7468), p.x, hy, p.z));
           }
-          this.group.add(this.sbox(0.08, 1.8, 0.08, this.mat(this.tex.metalWorn), p.x, 0.9, p.z - p.d / 2 + 0.06));
-          this.group.add(this.sbox(0.08, 1.8, 0.08, this.mat(this.tex.metalWorn), p.x, 0.9, p.z + p.d / 2 - 0.06));
+          const along = p.d > p.w;
+          for (const o of [-0.44, 0.44]) {
+            if (along) this.group.add(this.sbox(0.08, 1.8, 0.08, this.mat(this.tex.metalWorn), p.x, 0.9, p.z + o * p.d));
+            else this.group.add(this.sbox(0.08, 1.8, 0.08, this.mat(this.tex.metalWorn), p.x + o * p.w, 0.9, p.z));
+          }
           break;
         case "washer":
           for (const oz of [-0.8, 0, 0.8]) {
             this.group.add(this.sbox(p.w, 0.9, 0.7, this.solid(0x9aa0a8), p.x, 0.45, p.z + oz));
-            const door = new THREE.Mesh(new THREE.CircleGeometry(0.24, 12), new THREE.MeshBasicMaterial({ color: 0x18242e }));
+            const door = new THREE.Mesh(new THREE.CircleGeometry(0.24, 12), this.glassDark(0x18242e));
             door.position.set(p.x + p.w / 2 + 0.01, 0.5, p.z + oz);
             door.rotation.y = Math.PI / 2;
-            this.disposables.push({ geo: door.geometry, mat: door.material as THREE.Material });
+            this.disposables.push({ geo: door.geometry });
             this.group.add(this.smesh(door));
           }
           break;
@@ -564,9 +820,7 @@ export class World3D {
           // the gas-station shed: cream clapboard, cold fluorescent window
           this.group.add(this.sbox(p.w, 2.5, p.d, this.mat(this.tex.wood, 0xcfc6ae), p.x, 1.25, p.z));
           this.group.add(this.sbox(p.w + 0.2, 0.18, p.d + 0.2, this.mat(this.tex.metalWorn, 0x6a6258), p.x, 2.56, p.z));
-          const glow = new THREE.MeshBasicMaterial({ color: 0xbfe8d9 });
-          this.disposables.push({ mat: glow });
-          this.group.add(this.sbox(1.5, 0.9, 0.05, glow, p.x, 1.4, p.z + p.d / 2 + 0.03));
+          this.group.add(this.sbox(1.5, 0.9, 0.05, this.glassDark(0xbfe8d9), p.x, 1.4, p.z + p.d / 2 + 0.03));
           this.pointLight(0xbfe8d9, 6, 8, p.x, 1.5, p.z + p.d / 2 + 0.5, false);
           break;
         }
@@ -575,19 +829,19 @@ export class World3D {
           this.group.add(this.sbox(p.w + 0.5, 0.16, p.d + 0.3, this.solid(0x777c80), p.x, 0.08, p.z));
           for (const oz of [-0.85, 0.85]) {
             this.group.add(this.sbox(p.w, 1.25, 0.45, this.mat(this.tex.metalWorn, 0xb04a3c), p.x, 0.78, p.z + oz));
-            const face = new THREE.MeshBasicMaterial({ color: 0x1e2c33 });
-            this.disposables.push({ mat: face });
-            this.group.add(this.sbox(p.w - 0.1, 0.5, 0.05, face, p.x, 1.0, p.z + oz + 0.25));
+            this.group.add(this.sbox(p.w - 0.1, 0.5, 0.05, this.glassDark(0x1e2c33), p.x, 1.0, p.z + oz + 0.25));
           }
           this.pointLight(0x9fd8ff, 5, 9, p.x, 3.4, p.z, false);
           break;
         }
+        default:
+          break;
       }
     }
+    const th = this.theme;
     // knocked-over cones + scattered junk (non-colliding flavour)
     const coneMat = this.solid(0xa55235);
-    const cones: [number, number, number][] = [[-2.2, 3.4, 1.4], [1.4, 4.3, 2.2], [-11.5, 14.2, 0.6]];
-    for (const [cx, cz, rot] of cones) {
+    for (const [cx, cz, rot] of th.cones) {
       const cone = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.55, 8), coneMat);
       cone.position.set(cx, 0.28, cz);
       cone.rotation.set(Math.PI / 2.1, rot, 0);
@@ -595,18 +849,29 @@ export class World3D {
       this.group.add(this.smesh(cone));
     }
     const junk = this.solid(0x2c2a26);
-    for (const [jx, jz] of [[-16, 9], [8, 18], [-24, 2], [26, 2], [12, -16.8]] as [number, number][]) {
+    for (const [jx, jz] of th.junk) {
       this.group.add(this.sbox(0.5, 0.3, 0.4, junk, jx, 0.15, jz));
+    }
+    // drive-in speaker poles down the stall lines
+    const poleMat = this.solid(0x3a3d42);
+    const speakerMat = this.mat(this.tex.metalWorn, 0x7c7468);
+    for (const s of th.speakers ?? []) {
+      this.group.add(this.sbox(0.07, 1.25, 0.07, poleMat, s.x, 0.62, s.z));
+      this.group.add(this.sbox(0.26, 0.34, 0.16, speakerMat, s.x, 1.36, s.z));
     }
   }
 
+  /** the hide spot that lives on this prop, if any (by footprint overlap) */
+  private hideSpotOn(p: PropDef): HideSpot | undefined {
+    return this.map.hideSpots.find((h) => Math.abs(h.x - p.x) <= p.w / 2 + 0.3 && Math.abs(h.z - p.z) <= p.d / 2 + 0.3);
+  }
+
   // ---------------------------------------------------------- junker sedans
-  // Both "car" props are stealth hide spots now (cabin / trunk) and the hide
-  // camera sits at eye height inside them, so each gets a real three-volume
-  // body, tinted glass, bumpers and a furnished interior. Bodies stay
-  // axis-aligned inside the p.w x p.d collider footprint; the offsets below
-  // assume the 4.4 x 1.9 sedan of map.ts and are placed so the HIDE_SPOTS
-  // door anchors land exactly on the faces opened here.
+  // Both sedan builders give a "car" prop a real three-volume body, tinted
+  // glass, bumpers and a furnished interior, because the hide camera sits at
+  // eye height inside them. Bodies stay axis-aligned inside the p.w x p.d
+  // collider footprint; the offsets assume the 4.4 x 1.9 sedan of the site
+  // data and line up with the HIDE_SPOTS door anchors.
 
   private buildFrontYardSedan(p: PropDef): void {
     // faded teal livery with rust streaks; the driver-door throat is cut into
@@ -641,7 +906,7 @@ export class World3D {
     }
     this.group.add(this.sbox(2.62, 0.08, 1.62, paint, X + 0.55, 1.46, Z));
     // cabin interior — the hide camera sits between the front seat backs at
-    // the HIDE_SPOTS anchor, so the cabin must not read hollow
+    // the hide-spot anchor, so the cabin must not read hollow
     this.group.add(this.sbox(2.5, 0.05, 1.86, dark, X + 0.55, 0.685, Z));
     this.group.add(this.sbox(0.14, 0.22, 1.36, dash, X - 0.6, 0.91, Z));
     for (const sz of [-0.48, 0.48]) {
@@ -671,6 +936,11 @@ export class World3D {
     // rust blister sits proud of the hood, clear of the hood face (no z-fighting)
     this.group.add(this.sbox(0.55, 0.03, 0.65, this.solid(0x8a4a32), X - 1.37, 1.07, Z + 0.2));
     this.group.add(this.sbox(0.015, 0.16, 0.5, this.solid(0xc6b99b), X + 2.0475, 0.8, Z));
+    // headlight rims + tail lights, so the nose reads at night
+    this.group.add(this.sbox(0.04, 0.16, 0.3, this.glassDark(0x6a6656), X - 2.205, 0.82, Z + 0.6));
+    this.group.add(this.sbox(0.04, 0.16, 0.3, this.glassDark(0x6a6656), X - 2.205, 0.82, Z - 0.6));
+    this.group.add(this.sbox(0.04, 0.12, 0.26, this.basic(0x5a1c1a), X + 2.205, 0.82, Z + 0.62));
+    this.group.add(this.sbox(0.04, 0.12, 0.26, this.basic(0x5a1c1a), X + 2.205, 0.82, Z - 0.62));
   }
 
   private buildSouthFenceSedan(p: PropDef): void {
@@ -743,6 +1013,117 @@ export class World3D {
     // primer delamination blister + plate above the rear bumper
     this.group.add(this.sbox(0.5, 0.03, 0.6, this.solid(0x8a4a32), X + 1.47, 1.07, Z - 0.2));
     this.group.add(this.sbox(0.015, 0.16, 0.5, this.solid(0xc6b99b), X - 2.0475, 0.8, Z - 0.2));
+    // headlight rims + tail lights
+    this.group.add(this.sbox(0.04, 0.16, 0.3, this.glassDark(0x6a6656), X + 2.205, 0.82, Z + 0.6));
+    this.group.add(this.sbox(0.04, 0.16, 0.3, this.glassDark(0x6a6656), X + 2.205, 0.82, Z - 0.6));
+    this.group.add(this.sbox(0.04, 0.12, 0.26, this.basic(0x5a1c1a), X - 2.045, 0.86, Z - 0.6));
+  }
+
+  /** A dead pickup: cab to the east (+x), open bed to the west under the hide
+   *  spot's tonneau lid. Footprint p.w x p.d (4.8 x 2.1). */
+  private buildPickup(p: PropDef): void {
+    const X = p.x;
+    const Z = p.z;
+    const paint = this.mat(this.tex.primerCar, 0xd8d2c8);
+    const dark = this.solid(0x1a1d20);
+    const trim = this.mat(this.tex.metalWorn, 0xc8c2b6);
+    const bed = this.mat(this.tex.metalWorn, 0x4a4038);
+    const glass = new THREE.MeshLambertMaterial({ color: 0x26323e, transparent: true, opacity: 0.35 });
+    this.disposables.push({ mat: glass });
+    // hull + hood (east)
+    this.group.add(this.sbox(4.7, 0.3, 1.9, paint, X, 0.56, Z));
+    this.group.add(this.sbox(2.0, 0.3, 1.8, paint, X + 1.3, 0.86, Z));
+    this.group.add(this.sbox(0.05, 0.03, 1.5, trim, X + 1.3, 1.015, Z));
+    // cab: floor, back wall, pillars, roof, glass
+    this.group.add(this.sbox(0.9, 0.05, 1.8, dark, X - 0.1, 0.72, Z));
+    this.group.add(this.sbox(0.08, 0.7, 1.8, paint, X - 0.54, 1.06, Z));
+    this.group.add(this.sbox(0.1, 0.62, 0.1, paint, X + 0.3, 1.07, Z + 0.85));
+    this.group.add(this.sbox(0.1, 0.62, 0.1, paint, X + 0.3, 1.07, Z - 0.85));
+    this.group.add(this.sbox(0.1, 0.62, 0.1, paint, X - 0.5, 1.07, Z + 0.85));
+    this.group.add(this.sbox(0.1, 0.62, 0.1, paint, X - 0.5, 1.07, Z - 0.85));
+    this.group.add(this.sbox(1.0, 0.08, 1.86, paint, X - 0.1, 1.42, Z));
+    this.group.add(this.box(0.05, 0.42, 1.5, glass, X + 0.31, 1.13, Z));
+    this.group.add(this.box(0.04, 0.36, 1.46, glass, X - 0.1, 1.13, Z + 0.92));
+    this.group.add(this.box(0.04, 0.36, 1.46, glass, X - 0.1, 1.13, Z - 0.92));
+    this.group.add(this.sbox(0.14, 0.22, 1.5, dark, X + 0.2, 0.92, Z));
+    for (const sz of [-0.45, 0.45]) {
+      this.group.add(this.sbox(0.14, 0.42, 0.42, this.solid(0x3d3a34), X - 0.3, 0.95, Z + sz));
+      this.group.add(this.sbox(0.42, 0.1, 0.42, this.solid(0x3d3a34), X - 0.16, 0.74, Z + sz));
+    }
+    this.buildSedanControls(X + 0.1, Z + 0.45, 1, dark, trim);
+    // bed: floor, side walls, tailgate, wheel humps
+    this.group.add(this.sbox(1.8, 0.06, 1.8, bed, X - 1.45, 0.72, Z));
+    this.group.add(this.sbox(1.8, 0.36, 0.1, paint, X - 1.45, 0.89, Z + 0.9));
+    this.group.add(this.sbox(1.8, 0.36, 0.1, paint, X - 1.45, 0.89, Z - 0.9));
+    this.group.add(this.sbox(0.1, 0.36, 1.9, paint, X - 2.35, 0.89, Z));
+    this.group.add(this.sbox(0.5, 0.3, 0.5, bed, X - 1.6, 0.86, Z + 0.6));
+    this.group.add(this.sbox(0.5, 0.3, 0.5, bed, X - 1.6, 0.86, Z - 0.6));
+    // wheels
+    const tire = this.solid(0x14161a);
+    const hub = this.mat(this.tex.metalWorn, 0xb0aa9c);
+    for (const [wx, wz] of [[-1.6, 0.86], [1.6, 0.86], [-1.6, -0.86], [1.6, -0.86]] as [number, number][]) {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.22, 10), tire);
+      wheel.rotation.x = Math.PI / 2;
+      wheel.position.set(X + wx, 0.34, Z + wz);
+      this.disposables.push({ geo: wheel.geometry });
+      this.group.add(this.smesh(wheel));
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.26, 8), hub);
+      cap.rotation.x = Math.PI / 2;
+      cap.position.set(X + wx, 0.34, Z + wz);
+      this.disposables.push({ geo: cap.geometry });
+      this.group.add(this.smesh(cap));
+    }
+    // bumpers, grille, lights
+    this.group.add(this.sbox(0.16, 0.28, 1.9, trim, X + 2.4, 0.54, Z));
+    this.group.add(this.sbox(0.16, 0.28, 1.9, trim, X - 2.4, 0.54, Z));
+    this.group.add(this.sbox(0.06, 0.26, 1.0, dark, X + 2.335, 0.84, Z));
+    this.group.add(this.sbox(0.04, 0.16, 0.3, this.glassDark(0x6a6656), X + 2.345, 0.86, Z + 0.68));
+    this.group.add(this.sbox(0.04, 0.16, 0.3, this.glassDark(0x6a6656), X + 2.345, 0.86, Z - 0.68));
+    this.group.add(this.sbox(0.04, 0.12, 0.26, this.basic(0x5a1c1a), X - 2.42, 0.86, Z + 0.7));
+    this.group.add(this.sbox(0.04, 0.12, 0.26, this.basic(0x5a1c1a), X - 2.42, 0.86, Z - 0.7));
+    this.group.add(this.sbox(0.6, 0.03, 0.7, this.solid(0x8a4a32), X + 1.4, 1.02, Z - 0.2));
+  }
+
+  /** A rusted motorhome: one long box, a banded stripe, a cab-over nose. */
+  private buildRv(p: PropDef): void {
+    const X = p.x;
+    const Z = p.z;
+    const shell = this.mat(this.tex.metalWorn, 0xd2cbb8);
+    const band = this.mat(this.tex.metalWorn, 0x9a5a3a);
+    const dark = this.solid(0x1a1d20);
+    const glass = new THREE.MeshLambertMaterial({ color: 0x26323e, transparent: true, opacity: 0.35 });
+    this.disposables.push({ mat: glass });
+    this.group.add(this.sbox(p.w, 1.9, p.d, shell, X, 1.36, Z));
+    this.group.add(this.sbox(p.w + 0.02, 0.2, p.d + 0.02, band, X, 1.02, Z));
+    this.group.add(this.sbox(p.w + 0.02, 0.08, p.d + 0.02, band, X, 1.5, Z));
+    this.group.add(this.sbox(p.w - 0.2, 0.12, p.d - 0.2, this.mat(this.tex.corrugated), X, 2.36, Z));
+    // cab-over nose to the east + windshield
+    this.group.add(this.sbox(0.5, 1.0, p.d - 0.1, shell, X + p.w / 2 + 0.2, 1.75, Z));
+    this.group.add(this.box(0.05, 0.5, p.d - 0.5, glass, X + p.w / 2 + 0.46, 1.75, Z));
+    this.group.add(this.sbox(0.2, 0.35, p.d, dark, X + p.w / 2 + 0.02, 0.62, Z));
+    // side windows + door + awning rail
+    for (const wx of [-1.7, -0.4, 0.9]) {
+      this.group.add(this.box(1.0, 0.5, 0.04, glass, X + wx, 1.72, Z + p.d / 2 + 0.015));
+      this.group.add(this.box(1.0, 0.5, 0.04, glass, X + wx, 1.72, Z - p.d / 2 - 0.015));
+    }
+    this.group.add(this.sbox(0.7, 1.6, 0.04, band, X + 1.9, 1.2, Z + p.d / 2 + 0.02));
+    this.group.add(this.sbox(p.w - 0.4, 0.08, 0.1, dark, X, 2.3, Z + p.d / 2 + 0.08));
+    // wheels
+    const tire = this.solid(0x14161a);
+    const hub = this.mat(this.tex.metalWorn, 0xb0aa9c);
+    for (const [wx, wz] of [[-1.8, 0.95], [1.8, 0.95], [-1.8, -0.95], [1.8, -0.95]] as [number, number][]) {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.24, 10), tire);
+      wheel.rotation.x = Math.PI / 2;
+      wheel.position.set(X + wx, 0.4, Z + wz);
+      this.disposables.push({ geo: wheel.geometry });
+      this.group.add(this.smesh(wheel));
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.28, 8), hub);
+      cap.rotation.x = Math.PI / 2;
+      cap.position.set(X + wx, 0.4, Z + wz);
+      this.disposables.push({ geo: cap.geometry });
+      this.group.add(this.smesh(cap));
+    }
+    this.group.add(this.sbox(1.2, 0.03, 0.9, this.solid(0x8a4a32), X - 0.6, 2.315, Z + 0.3));
   }
 
   private buildSedanControls(x: number, z: number, forward: number, rubber: THREE.Material, trim: THREE.Material): void {
@@ -758,19 +1139,19 @@ export class World3D {
   }
 
   // -------------------------------------------------------- hide-spot doors
-  private hideDoors = new Map<string, { group: THREE.Group; open: boolean; kind: string; baseYaw: number; dome: THREE.PointLight | null }>();
-
   private buildHideSpotDoors(): void {
-    for (const s of HIDE_SPOTS) {
+    for (const s of this.map.hideSpots) {
       const g = new THREE.Group();
       // dome light: the whole point of a car door is the light that comes on
-      // when it swings — it lights the cabin/trunk for the hider AND makes
-      // the open door readable from outside at night
+      // when it swings — it lights the cabin/trunk while you climb in AND
+      // makes the open door readable from outside at night. It dies when the
+      // door latches shut behind you (see animateHideDoors).
       let dome: THREE.PointLight | null = null;
+      const teal = (s.paint ?? (s.id === "carA" ? "teal" : "primer")) === "teal";
       if (s.kind === "car") {
         // driver door, hinged at its front edge, swings out; wears the
         // junker's body paint (see the sedan builders)
-        const paint = this.mat(s.id === "carA" ? this.tex.junkerTeal : this.tex.primerCar);
+        const paint = this.mat(teal ? this.tex.junkerTeal : this.tex.primerCar);
         const trim = this.solid(0x242827);
         const glass = new THREE.MeshLambertMaterial({ color: 0x26323e, transparent: true, opacity: 0.26, depthWrite: false });
         this.disposables.push({ mat: glass });
@@ -779,8 +1160,11 @@ export class World3D {
         g.add(this.box(1.14, 0.035, 0.055, trim, 0.57, 0.45, 0));
         for (const edge of [0.03, 1.11]) g.add(this.box(0.04, 0.34, 0.065, trim, edge, 0.28, 0));
         g.add(this.box(0.15, 0.038, 0.065, trim, 0.98, 0.035, 0.055));
+        // door card + armrest on the inner face, so the shut door has an inside
+        g.add(this.box(1.1, 0.5, 0.03, trim, 0.57, -0.15, -0.05));
+        g.add(this.box(0.5, 0.05, 0.09, this.solid(0x3d3a34), 0.62, -0.02, -0.1));
         g.position.set(s.doorX, 0.95, s.doorZ);
-        dome = new THREE.PointLight(s.id === "carA" ? 0xE6AD61 : 0x9fc4d8, 0, 4.5, 1.6);
+        dome = new THREE.PointLight(teal ? 0xE6AD61 : 0x9fc4d8, 0, 4.5, 1.6);
         dome.position.set(s.x, 1.3, s.z);
         this.group.add(dome);
       } else {
@@ -789,13 +1173,17 @@ export class World3D {
         const lidW = s.lidW ?? 1.5;
         const lidD = s.lidD ?? 0.75;
         const lidY = s.lidY ?? 0.95;
-        const paint = s.id === "carB" ? this.mat(this.tex.primerCar) : this.mat(this.tex.metalWorn, 0x2f4636);
+        const paint = s.id === "dump1" ? this.mat(this.tex.metalWorn, 0x2f4636) : this.mat(this.tex.primerCar);
         g.add(this.box(lidW, 0.08, lidD, paint, 0, 0, lidD / 2 + 0.005));
         g.add(this.box(0.5, 0.05, 0.06, this.solid(0x14161a), 0, 0.03, lidD / 2 - 0.15));
+        // stiffening ribs so a big lid reads as sheet metal, not a plank
+        if (lidD > 1) {
+          for (const rx of [-lidW * 0.3, lidW * 0.3]) g.add(this.box(0.05, 0.04, lidD - 0.1, paint, rx, 0.06, lidD / 2));
+        }
         g.position.set(s.doorX, lidY, s.doorZ);
-        if (s.id === "carB") {
-          // carB's trunk tub is pitch black from inside — a cold trunk light
-          // (the dumpster stays dark; the passage bug-lamp already marks it)
+        if (s.id !== "dump1") {
+          // a trunk/bed tub is pitch black from inside — a cold light (the
+          // dumpster stays dark; the bug-lamp already marks it)
           dome = new THREE.PointLight(0x9fc4d8, 0, 3.5, 1.6);
           dome.position.set(s.x, lidY + 0.4, s.z);
           this.group.add(dome);
@@ -803,28 +1191,64 @@ export class World3D {
       }
       g.rotation.y = s.doorYaw;
       this.group.add(g);
-      this.hideDoors.set(s.id, { group: g, open: false, kind: s.kind, baseYaw: s.doorYaw, dome });
+      this.hideDoors.set(s.id, { group: g, kind: s.kind, baseYaw: s.doorYaw, dome, occupied: false, mode: "closed", t: 0 });
     }
   }
 
-  /** engine syncs this from replicated player.hidden flags */
-  setHideOpen(spotId: string, open: boolean): void {
+  /** engine syncs this from replicated player.hidden flags every frame */
+  setHideOccupied(spotId: string, occupied: boolean): void {
     const d = this.hideDoors.get(spotId);
-    if (d) d.open = open;
+    if (d) d.occupied = occupied;
   }
 
+  /** drop every hide door back to shut (title / site swap) */
+  resetHideDoors(): void {
+    for (const d of this.hideDoors.values()) {
+      d.occupied = false;
+      d.mode = "closed";
+      d.t = 0;
+      if (d.kind === "car") d.group.rotation.y = d.baseYaw;
+      else d.group.rotation.x = 0;
+      if (d.dome) d.dome.intensity = 0;
+    }
+  }
+
+  /**
+   * Door / lid state machine. The old behaviour held every leaf wide open for
+   * as long as someone was inside — a car with its driver door standing open.
+   * Now a car door behaves like a door:
+   *  enter: swings open, stands HIDE_OPEN_S, then latches shut behind you and
+   *         the dome light dies (you watch through the glass);
+   *  exit:  swings open, stands HIDE_EXIT_S, then swings shut on its own.
+   * Lids (trunks, the pickup bed, the dumpster) keep standing open while you
+   * are inside — they are the only way to watch the lot from a trunk — and
+   * close themselves after you climb out.
+   */
   private animateHideDoors(dt: number): void {
     const k = 1 - Math.exp(-8 * dt);
     for (const d of this.hideDoors.values()) {
-      if (d.kind === "car") {
-        const target = d.baseYaw + (d.open ? -1.35 : 0);
-        d.group.rotation.y += (target - d.group.rotation.y) * k;
+      const occupied = d.occupied;
+      if (d.mode === "closed" && occupied) { d.mode = "enter"; d.t = 0; }
+      else if (d.mode === "enter" && !occupied) { d.mode = "exit"; d.t = 0; }
+      else if (d.mode === "settle" && !occupied) { d.mode = "exit"; d.t = 0; }
+      else if (d.mode === "exit" && occupied) { d.mode = "enter"; d.t = 0; }
+      d.t += dt;
+      if (d.mode === "enter" && d.t >= HIDE_OPEN_S) d.mode = "settle";
+      else if (d.mode === "exit" && d.t >= HIDE_EXIT_S) d.mode = "closed";
+      const car = d.kind === "car";
+      const wide = car ? -1.35 : -1.25;
+      const open = d.mode === "enter" || d.mode === "exit";
+      const ajar = !car && d.mode === "settle"; // lid propped open while occupied
+      const target = open || ajar ? wide : 0;
+      if (car) {
+        d.group.rotation.y += (d.baseYaw + target - d.group.rotation.y) * k;
       } else {
-        const target = d.open ? -1.25 : 0; // lid tips up around the hinge
         d.group.rotation.x += (target - d.group.rotation.x) * k;
       }
-      // dome light fades in with the door/lid and dies when it closes
-      if (d.dome) d.dome.intensity += ((d.open ? 3.2 : 0) - d.dome.intensity) * k;
+      // dome light: full while the leaf moves, a low glow inside an open lid,
+      // out entirely once a car door has latched
+      const glow = open ? 3.4 : ajar ? 1.3 : 0;
+      if (d.dome) d.dome.intensity += (glow - d.dome.intensity) * k;
     }
   }
 
@@ -850,33 +1274,35 @@ export class World3D {
   }
 
   private buildLamps(): void {
-    for (const l of LAMPS) {
+    const th = this.theme;
+    this.map.lamps.forEach((l, li) => {
       // poles are static scenery and bake; heads stay out — their material is
       // recolored by the flicker loop below
       this.group.add(this.sbox(0.16, 4.6, 0.16, this.solid(0x2e3034), l.x, 2.3, l.z));
-      const headMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0 });
+      const headMat = new THREE.MeshBasicMaterial({ color: th.lampColor });
       this.disposables.push({ mat: headMat });
-      const head = this.box(0.6, 0.25, 0.6, headMat, l.x, 4.65, l.z);
+      const head = this.box(0.7, 0.25, 0.7, headMat, l.x, 4.65, l.z);
       this.group.add(head);
-      const light = new THREE.PointLight(0xffc98a, 26, 18, 1.6);
+      // an arm so the head hangs over the lot instead of sitting on the pole
+      this.group.add(this.sbox(0.9, 0.08, 0.12, this.solid(0x2e3034), l.x, 4.62, l.z));
+      const light = new THREE.PointLight(th.lampColor, 38, 24, 1.6);
       light.position.set(l.x, 4.4, l.z);
       this.group.add(light);
-      this.managed.push({ light, range: 18 });
+      this.managed.push({ light, range: 24 });
       this.lamps.push({ light, head });
-      this.groundPool("rgba(255,190,120,0.5)", 4.4, l.x, l.z);
+      this.groundPool(th.lampGlow, 5.6, l.x, l.z);
       // sodium-arc buzz: the second lamp is dying
-      this.flickers.push({ light, mat: headMat, base: 26, style: l.x === -10 && l.z === 8 ? 2 : 1, seed: l.x });
-    }
-    // warm porch bulbs over the walkway doors — the facade reads from the lot
-    const porch: [number, boolean][] = [[-18.5, true], [-11.5, false], [-4.5, true], [2, true], [7.5, true]];
-    for (const [x, works] of porch) {
-      const bulbMat = new THREE.MeshBasicMaterial({ color: works ? PAL.tungsten : 0x2a2318 });
+      this.flickers.push({ light, mat: headMat, base: 38, style: li === 1 ? 2 : 1, seed: l.x });
+    });
+    // warm porch bulbs over the front doors — the facade reads from the lot
+    for (const p of th.porches) {
+      const bulbMat = new THREE.MeshBasicMaterial({ color: p.works ? PAL.tungsten : 0x2a2318 });
       this.disposables.push({ mat: bulbMat });
-      this.group.add(this.box(0.22, 0.16, 0.22, bulbMat, x, 2.5, -7.72));
-      if (works) {
-        const l = this.pointLight(0xE6AD61, 5.5, 7, x, 2.45, -7.6);
-        this.flickers.push({ light: l, mat: bulbMat, base: 5.5, style: 0, seed: x });
-        this.groundPool("rgba(230,173,97,0.42)", 1.7, x, -7.2, 0.42);
+      this.group.add(this.box(0.22, 0.16, 0.22, bulbMat, p.x, 2.5, p.z));
+      if (p.works) {
+        const l = this.pointLight(0xE6AD61, 7.5, 8.5, p.x, 2.45, p.z + 0.12);
+        this.flickers.push({ light: l, mat: bulbMat, base: 7.5, style: 0, seed: p.x });
+        this.groundPool("rgba(230,173,97,0.42)", 2.2, p.x, p.z + 0.5, 0.42);
       }
     }
   }
@@ -885,53 +1311,36 @@ export class World3D {
   private buildInteriorLights(): void {
     // Fixtures stay out of the bakeStatic merge: their tube/bulb materials are
     // recolored every frame by the flicker loop and must stay on live meshes.
-    // fluorescent fixture: casing + emissive tube + cool point light
-    const fixture = (x: number, z: number, y: number, intensity: number, color: number, style: 0 | 1 | 2 | 3, seed: number, len = 1.3): Flicker => {
-      const casing = this.box(len, 0.1, 0.28, this.solid(0x3a3f44), x, y + 0.06, z);
-      this.group.add(casing);
-      const tubeMat = new THREE.MeshBasicMaterial({ color: 0xdfe8ea });
-      this.disposables.push({ mat: tubeMat });
-      this.group.add(this.box(len - 0.15, 0.05, 0.18, tubeMat, x, y, z));
-      const light = this.pointLight(color, intensity, 11, x, y - 0.15, z);
-      return { light, mat: tubeMat, base: intensity, style, seed };
-    };
-
-    // reception: one steady cool tube + ceiling fan; cold light spills onto the walkway
-    this.flickers.push(fixture(7.5, -11.5, 2.98, 14, 0xcfe0e8, 1, 3));
-    this.groundPool("rgba(170,215,230,0.4)", 2.4, 7.5, -6.8, 0.4);
-    // corridor: two tubes, the east one is failing hard
-    this.flickers.push(fixture(-8, -16.5, 2.98, 12, 0xbfd4dc, 1, 4));
-    this.flickers.push(fixture(2, -16.5, 2.98, 12, 0xbfd4dc, 2, 5));
-    // garage: two hanging tubes, one buzzes
-    this.flickers.push(fixture(23, -8, 3.7, 13, 0xd8e2e6, 1, 6, 1.8));
-    this.flickers.push(fixture(23, -16, 3.7, 13, 0xd8e2e6, 2, 8, 1.8));
-    // laundry: one weak warm bulb
-    const l = this.pointLight(0xE6AD61, 6, 8, -18, 2.6, -21);
-    this.flickers.push({ light: l, mat: null, base: 6, style: 0, seed: 9 });
-    // Room 3 bedside lamp — one warm room among the dark ones
-    const l2 = this.pointLight(0xE6AD61, 5, 6.5, -2.1, 1.1, -14.2);
-    this.flickers.push({ light: l2, mat: null, base: 5, style: 0, seed: 10 });
-    // passage bug-lamp on the garage wall — the only light near the dumpster
-    // hide spot: it helps you find the lid and betrays you while you climb in
-    const bug = this.pointLight(0xE6AD61, 5.5, 7.5, 15.4, 2.3, -19.5);
-    this.flickers.push({ light: bug, mat: null, base: 5.5, style: 1, seed: 13 });
-    const bugBulb = new THREE.MeshBasicMaterial({ color: 0xe6c489 });
-    this.disposables.push({ mat: bugBulb });
-    this.group.add(this.box(0.22, 0.3, 0.22, bugBulb, 15.55, 2.3, -19.5));
-    this.groundPool("rgba(230,173,97,0.35)", 2.2, 14.6, -19.5, 0.45);
-    // maintenance stays red even in blackout — the emergency circuit
-    const red = this.pointLight(0xb63d35, 9, 9, -10, 2.7, -21, true);
-    this.flickers.push({ light: red, mat: null, base: 9, style: 3, seed: 11 });
-    const redBulb = new THREE.MeshBasicMaterial({ color: PAL.red });
-    this.disposables.push({ mat: redBulb });
-    this.group.add(this.box(0.2, 0.26, 0.2, redBulb, -10, 2.82, -21));
-    // boiler ember
-    const ember = this.pointLight(0xA55235, 3.5, 5, -3, 0.6, -22.6, true);
-    this.flickers.push({ light: ember, mat: null, base: 3.5, style: 3, seed: 12 });
+    for (const s of this.theme.lights) {
+      let mat: THREE.MeshBasicMaterial | null = null;
+      const fixture = s.fixture ?? "none";
+      if (fixture === "tube") {
+        const len = s.len ?? 1.3;
+        this.group.add(this.box(len, 0.1, 0.28, this.solid(0x3a3f44), s.x, s.y + 0.06, s.z));
+        mat = new THREE.MeshBasicMaterial({ color: 0xdfe8ea });
+        this.disposables.push({ mat });
+        this.group.add(this.box(len - 0.15, 0.05, 0.18, mat, s.x, s.y, s.z));
+      } else if (fixture === "bulb") {
+        mat = new THREE.MeshBasicMaterial({ color: 0xe6c489 });
+        this.disposables.push({ mat });
+        this.group.add(this.box(0.2, 0.26, 0.2, mat, s.x, s.y + 0.06, s.z));
+      }
+      const light = this.pointLight(s.color, s.intensity, 11, s.x, s.y - 0.15, s.z, s.essential);
+      this.flickers.push({ light, mat, base: s.intensity, style: s.style, seed: s.seed ?? s.x });
+    }
+    for (const p of this.theme.pools) {
+      this.groundPool(p.color, p.radius, p.x, p.z, p.alpha ?? 0.5);
+    }
   }
 
   // ---------------------------------------------------------- room dressing
   private buildRoomDressing(): void {
+    if (this.map.id === "drivein") this.buildDriveinDressing();
+    else this.buildMotelDressing();
+  }
+
+  /** Pale Lantern motel: beds, reception desk, ice machine, garage bay. */
+  private buildMotelDressing(): void {
     const bed = (cx: number, cz: number, stripped: boolean): void => {
       const frame = this.mat(this.tex.wood, 0x8a7a5e);
       this.group.add(this.sbox(2.4, 0.3, 1.15, frame, cx, 0.15, cz));
@@ -950,16 +1359,12 @@ export class World3D {
     bed(-12.2, -13.5, false);
     this.group.add(this.sbox(1.7, 0.75, 0.5, this.mat(this.tex.wood, 0x9a8a70), -12.2, 0.38, -14.5));
     this.group.add(this.sbox(0.85, 0.55, 0.3, this.solid(0x22262c), -12.2, 1.03, -14.5));
-    const tvGlass = new THREE.MeshBasicMaterial({ color: 0x0c141c });
-    this.disposables.push({ mat: tvGlass });
-    this.group.add(this.sbox(0.7, 0.42, 0.04, tvGlass, -12.2, 1.03, -14.33));
+    this.group.add(this.sbox(0.7, 0.42, 0.04, this.glassDark(0x0c141c), -12.2, 1.03, -14.33));
     // R3: armchair + the lit floor lamp
     this.group.add(this.sbox(0.85, 0.75, 0.8, this.solid(0x5a4a3c), -6.8, 0.38, -13.2));
     this.group.add(this.sbox(0.85, 0.5, 0.22, this.solid(0x4c3e32), -6.8, 0.85, -12.9));
     this.group.add(this.sbox(0.08, 1.5, 0.08, this.solid(0x2e2a26), -2.1, 0.75, -14.3));
-    const shade = new THREE.MeshBasicMaterial({ color: PAL.tungsten });
-    this.disposables.push({ mat: shade });
-    this.group.add(this.sbox(0.42, 0.3, 0.42, shade, -2.1, 1.6, -14.3));
+    this.group.add(this.sbox(0.42, 0.3, 0.42, this.basic(PAL.tungsten), -2.1, 1.6, -14.3));
     // R4: stripped frame + cardboard boxes
     bed(3.4, -13.4, true);
     const card = this.solid(0x6a5a44);
@@ -972,16 +1377,14 @@ export class World3D {
     for (let i = 0; i < 6; i++) {
       this.group.add(this.sbox(0.07, 0.16, 0.04, this.solid(0xb9975a), 9.05 + i * 0.15, 1.72, -14.76));
     }
-    const clockFace = new THREE.Mesh(new THREE.CircleGeometry(0.28, 16), new THREE.MeshBasicMaterial({ color: 0xd8d2c0 }));
+    const clockFace = new THREE.Mesh(new THREE.CircleGeometry(0.28, 16), this.basic(0xd8d2c0));
     clockFace.position.set(6.4, 2.2, -14.82);
-    this.disposables.push({ geo: clockFace.geometry, mat: clockFace.material as THREE.Material });
+    this.disposables.push({ geo: clockFace.geometry });
     this.group.add(this.smesh(clockFace));
     this.group.add(this.sbox(0.03, 0.2, 0.02, this.solid(0x22262c), 6.4, 2.28, -14.8));
     // corridor: ice machine against the north wall
     this.group.add(this.sbox(1.1, 1.6, 0.75, this.mat(this.tex.metalWorn, 0x7a8a94), -20.3, 0.8, -17.5));
-    const iceFace = new THREE.MeshBasicMaterial({ color: 0x9fd8e8 });
-    this.disposables.push({ mat: iceFace });
-    this.group.add(this.sbox(0.5, 0.3, 0.04, iceFace, -20.3, 1.1, -17.1));
+    this.group.add(this.sbox(0.5, 0.3, 0.04, this.glassDark(0x9fd8e8), -20.3, 1.1, -17.1));
     // MAINT: pipes along the north wall
     const pipeMat = this.mat(this.tex.metalWorn, 0x9a8a74);
     for (const [y, r] of [[2.1, 0.09], [2.5, 0.07]] as [number, number][]) {
@@ -992,7 +1395,7 @@ export class World3D {
       this.group.add(this.smesh(pipe));
     }
     // BOILER: gauge + valve wheel
-    this.group.add(this.sbox(0.35, 0.35, 0.1, new THREE.MeshBasicMaterial({ color: PAL.rust }), -3.9, 1.5, -21.55));
+    this.group.add(this.sbox(0.35, 0.35, 0.1, this.basic(PAL.rust), -3.9, 1.5, -21.55));
     // STORAGE: stacked boxes
     this.group.add(this.sbox(0.9, 0.7, 0.7, this.solid(0x5c5244), 8.6, 0.35, -19.2));
     this.group.add(this.sbox(0.7, 0.5, 0.6, this.solid(0x6a5a44), 8.5, 0.95, -19.3));
@@ -1005,40 +1408,153 @@ export class World3D {
       this.group.add(this.sbox(0.06, 0.34 + (i % 3) * 0.12, 0.04, toolDark, 21.9 + i * 0.38, 1.9 + (i % 2) * 0.28, -19.84));
     }
     for (const [dx, dz] of [[28.6, -17.6], [27.7, -18.3]] as [number, number][]) {
-      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 1.1, 10), this.mat(this.tex.metalWorn, 0xa55235));
-      drum.position.set(dx, 0.55, dz);
-      this.disposables.push({ geo: drum.geometry });
-      this.group.add(this.smesh(drum));
+      this.scyl(0.42, 1.1, this.mat(this.tex.metalWorn, 0xa55235), dx, 0.55, dz);
     }
     const slats = this.mat(this.tex.metalWorn, 0x8a8478);
     for (let i = 0; i < 5; i++) {
       this.group.add(this.sbox(8, 0.28, 0.18, slats, 23, 3.35 + i * 0.3, -4.1));
     }
     // reception ceiling fan (spins in update)
-    this.fan = new THREE.Group();
+    this.fan = this.buildFan(7.5, 2.85, -11.5);
+  }
+
+  /** Starlite drive-in: snack bar, kitchen, reels, projection, office, cold
+   *  store, the generator shed and the playground. */
+  private buildDriveinDressing(): void {
+    const wood = (tint: number) => this.mat(this.tex.wood, tint);
+    const steel = this.mat(this.tex.metalWorn, 0x8a8478);
+    const dark = this.solid(0x1c2024);
+    const card = this.solid(0x6a5a44);
+    // SNACK BAR: a long counter, stools, a popcorn machine, a soda fountain
+    this.group.add(this.sbox(3.0, 0.08, 0.7, steel, 1.0, 1.02, -10.2));
+    this.group.add(this.sbox(2.9, 0.98, 0.6, wood(0x8d7a5c), 1.0, 0.49, -10.2));
+    for (const sx of [-0.2, 0.8, 1.8]) {
+      this.scyl(0.05, 0.62, dark, sx, 0.31, -9.5);
+      this.group.add(this.sbox(0.36, 0.08, 0.36, this.solid(0x7a2e2a), sx, 0.66, -9.5));
+    }
+    this.group.add(this.sbox(0.7, 0.9, 0.6, this.mat(this.tex.metalWorn, 0xb04a3c), -0.9, 1.5, -10.3));
+    this.group.add(this.sbox(0.5, 0.45, 0.44, this.glassDark(0xbfe8d9), -0.9, 1.68, -10.05));
+    this.group.add(this.sbox(0.5, 0.12, 0.44, this.basic(0xd8d2c0), -0.9, 1.98, -10.05));
+    this.group.add(this.sbox(0.6, 0.7, 0.45, steel, 2.4, 1.4, -10.3));
+    for (const ox of [-0.15, 0.15]) this.group.add(this.sbox(0.08, 0.2, 0.08, dark, 2.4 + ox, 1.0, -10.12));
+    // menu board behind the counter
+    this.group.add(this.sbox(3.4, 1.0, 0.06, this.solid(0x22262c), 1.0, 2.35, -15.78));
+    for (let i = 0; i < 5; i++) this.group.add(this.sbox(2.6, 0.05, 0.02, this.basic(0xd8d2c0), 1.0, 2.0 + i * 0.18, -15.74));
+    // KITCHEN: steel prep tables, a tall fridge, a stack of trays
+    this.group.add(this.sbox(2.6, 0.08, 0.8, steel, 8.8, 0.92, -15.2));
+    this.group.add(this.sbox(2.5, 0.86, 0.7, this.mat(this.tex.metalWorn, 0x6a6258), 8.8, 0.43, -15.2));
+    this.group.add(this.sbox(1.0, 2.0, 0.8, this.solid(0x9aa0a8), 10.3, 1.0, -9.0));
+    this.group.add(this.sbox(0.08, 0.5, 0.04, dark, 9.85, 1.2, -9.42));
+    for (let i = 0; i < 4; i++) this.group.add(this.sbox(0.5, 0.05, 0.36, steel, 4.7, 0.9 + i * 0.07, -9.2));
+    // STOREROOM: crates between the shelves
+    for (const [cx, cz, s] of [[13.6, -13.4, 0.7], [14.6, -13.0, 0.6], [13.9, -12.4, 0.5], [15.3, -9.6, 0.6]] as [number, number, number][]) {
+      this.group.add(this.sbox(s, s * 0.7, s, card, cx, s * 0.35, cz));
+    }
+    this.group.add(this.sbox(0.6, 0.4, 0.6, card, 14.2, 0.95, -13.1));
+    // REEL CORRIDOR: film cans on a rack along the back wall
+    this.group.add(this.sbox(5.5, 0.08, 0.5, steel, 7.8, 1.15, -19.55));
+    this.group.add(this.sbox(5.5, 0.08, 0.5, steel, 7.8, 0.6, -19.55));
+    for (let i = 0; i < 9; i++) {
+      this.scyl(0.24, 0.06, this.mat(this.tex.metalWorn, 0x4a4038), 5.5 + i * 0.58, 1.32, -19.55, 12).rotation.x = Math.PI / 2;
+      if (i % 2 === 0) this.scyl(0.24, 0.06, this.mat(this.tex.metalWorn, 0x4a4038), 5.5 + i * 0.58, 0.78, -19.55, 12).rotation.x = Math.PI / 2;
+    }
+    // PROJECTION: reel shelf + a lit port looking at the screen
+    this.group.add(this.sbox(0.08, 1.7, 0.08, dark, -1.4, 0.85, -21.0));
+    this.group.add(this.sbox(0.08, 1.7, 0.08, dark, -0.4, 0.85, -21.0));
+    for (const y of [0.6, 1.2]) this.group.add(this.sbox(1.1, 0.06, 0.5, steel, -0.9, y, -21.0));
+    this.group.add(this.sbox(0.5, 0.3, 0.05, this.basic(0xcfe0e8), 1.5, 1.45, -23.82));
+    // OFFICE: desk, chair, filing cabinets, pinboard
+    this.group.add(this.sbox(1.8, 0.75, 0.8, wood(0x8d7a5c), 6.6, 0.38, -21.2));
+    this.group.add(this.sbox(1.9, 0.07, 0.9, wood(0xa08c68), 6.6, 0.79, -21.2));
+    this.group.add(this.sbox(0.5, 0.5, 0.5, this.solid(0x3d3a34), 6.6, 0.45, -20.3));
+    this.group.add(this.sbox(0.5, 0.55, 0.1, this.solid(0x3d3a34), 6.6, 0.95, -20.05));
+    this.group.add(this.sbox(0.5, 1.3, 0.6, this.mat(this.tex.metalWorn, 0x7a8a94), 10.4, 0.65, -22.4));
+    this.group.add(this.sbox(0.5, 1.3, 0.6, this.mat(this.tex.metalWorn, 0x7a8a94), 10.4, 0.65, -21.7));
+    this.group.add(this.sbox(1.6, 1.0, 0.05, wood(0x6a5a44), 8.0, 1.9, -23.8));
+    for (let i = 0; i < 6; i++) this.group.add(this.sbox(0.22, 0.3, 0.01, this.basic(i % 2 ? 0xd8d2c0 : 0xb04a3c), 7.4 + (i % 3) * 0.5, 1.7 + Math.floor(i / 3) * 0.42, -23.76));
+    this.fan = this.buildFan(8, 2.9, -22);
+    // COLD STORE: hanging strip curtain + shelving
+    for (let i = 0; i < 6; i++) {
+      this.group.add(this.sbox(0.18, 1.9, 0.03, this.solid(0x9fb8c4), 13.9 + i * 0.2, 1.1, -20.2));
+    }
+    this.group.add(this.sbox(3.0, 0.08, 0.6, steel, 13.2, 1.2, -23.5));
+    this.group.add(this.sbox(3.0, 0.08, 0.6, steel, 13.2, 0.65, -23.5));
+    // GENERATOR SHED: tool board, drums, cable drum
+    this.group.add(this.sbox(2.6, 1.2, 0.08, wood(0x6a5a44), 26.6, 1.9, -23.8));
+    for (let i = 0; i < 6; i++) this.group.add(this.sbox(0.06, 0.3 + (i % 3) * 0.1, 0.04, dark, 25.7 + i * 0.36, 1.9 + (i % 2) * 0.26, -23.74));
+    for (const [dx, dz] of [[30.8, -22.6], [30.0, -23.2]] as [number, number][]) {
+      this.scyl(0.42, 1.1, this.mat(this.tex.metalWorn, 0xa55235), dx, 0.55, dz);
+    }
+    this.scyl(0.6, 0.5, wood(0x8a7a5e), 25.0, 0.25, -17.6, 12).rotation.z = Math.PI / 2;
+    // IMPOUND: a hand-painted board on the pen fence (north face, toward the lot)
+    this.textPanel(
+      [{ text: "IMPOUND", color: "#2a2118", fy: 0.5, fh: 0.62 }],
+      2.0, 0.6, 30.5, 1.5, 3.82, Math.PI, "#b3a688",
+    );
+    // PLAYGROUND: a slide and a seesaw beside the dome
+    const play = this.solid(0x8a4a3a);
+    const slide = this.box(0.7, 0.08, 3.2, this.mat(this.tex.metalWorn, 0x9aa0a8), -4.6, 0.9, 22.6);
+    slide.rotation.x = -0.5;
+    this.smesh(slide);
+    for (const sx of [-4.95, -4.25]) {
+      this.group.add(this.sbox(0.1, 1.9, 0.1, play, sx, 0.95, 21.3));
+      this.group.add(this.sbox(0.1, 0.6, 0.1, play, sx, 0.3, 23.9));
+    }
+    this.group.add(this.sbox(1.0, 0.1, 1.0, this.mat(this.tex.metalWorn, 0x7c7468), -4.6, 1.85, 21.3));
+    this.group.add(this.sbox(0.1, 1.2, 0.1, dark, -12.5, 0.6, 22.5));
+    const seesaw = this.box(3.4, 0.08, 0.4, wood(0xb0a084), -12.5, 1.15, 22.5);
+    seesaw.rotation.z = 0.22;
+    this.smesh(seesaw);
+    // marquee letters over the snack-bar awning
+    this.textPanel(
+      [
+        { text: "STARLITE", color: PAL.tungsten, fy: 0.36, fh: 0.5 },
+        { text: "SNACK BAR", color: "#d8d2c0", fy: 0.8, fh: 0.3 },
+      ],
+      5.0, 1.1, 8, 3.0, -4.78,
+    );
+  }
+
+  /** ceiling fan: three blades on holders, spun in update() */
+  private buildFan(x: number, y: number, z: number): THREE.Group {
+    const fan = new THREE.Group();
     const bladeMat = this.solid(0x4a4440);
     for (let i = 0; i < 3; i++) {
       const blade = this.box(1.05, 0.04, 0.16, bladeMat, 0.55, 0, 0);
       blade.rotation.y = (i / 3) * Math.PI * 2;
       const holder = new THREE.Group();
       holder.rotation.y = (i / 3) * Math.PI * 2;
-      holder.add(blade);
       blade.position.set(0.55, 0, 0);
-      this.fan.add(holder);
+      holder.add(blade);
+      fan.add(holder);
     }
-    this.fan.position.set(7.5, 2.85, -11.5);
-    this.group.add(this.fan);
+    this.group.add(this.sbox(0.06, 0.3, 0.06, this.solid(0x3a3d42), x, y + 0.15, z));
+    fan.position.set(x, y, z);
+    this.group.add(fan);
+    return fan;
   }
 
   // ------------------------------------------------------------------ sign
   private buildSign(): void {
+    type SignLine = [string, number, number, number, boolean[]];
+    interface SignSpec {
+      x: number;
+      z: number;
+      rotY: number;
+      lines: SignLine[];
+      strip: [string, string];
+      strip2: string;
+    }
+    const spec: SignSpec = this.map.id === "drivein"
+      ? { x: -13, z: 6.5, rotY: -0.35, lines: [["STAR", 110, 64, 56, [false, false, true, false]], ["LITE", 210, 48, 34, [false, false, false, false]]], strip: ["CLOSED", "FOR SEASON"], strip2: "#3a2a20" }
+      : { x: -13, z: -2.5, rotY: 0.35, lines: [["PALE", 110, 64, 56, [false, true, false, false]], ["LANTERN", 210, 48, 34, [false, false, true, false, false, false, false]]], strip: ["NO", "VACANCY"], strip2: PAL.tungsten };
     const g = new THREE.Group();
     const pole = this.box(0.35, 6.5, 0.35, this.mat(this.tex.metalWorn, 0x5a5a60), 0, 3.25, 0);
     g.add(pole);
     // double-sided cabinet
     const cabinet = this.box(2.6, 4.4, 0.5, this.solid(0x2a2228), 0, 5.3, 0);
     g.add(cabinet);
-    const signTex = (deadA: boolean, deadT: boolean, deadN: boolean): THREE.CanvasTexture => {
+    const signTex = (): THREE.CanvasTexture => {
       const c = document.createElement("canvas");
       c.width = 256;
       c.height = 512;
@@ -1064,26 +1580,26 @@ export class World3D {
         const x0 = 128 - ((w.length - 1) * gap) / 2;
         for (let i = 0; i < w.length; i++) lit(w[i]!, x0 + i * gap, y, !deads[i], fontPx);
       };
-      word("PALE", 110, [false, deadA, false, false], 64, 56);
-      word("LANTERN", 210, [false, false, deadT, false, false, false, deadN], 48, 34);
-      // vacancy strip
+      for (const [w, y, fontPx, gap, deads] of spec.lines) word(w, y, deads, fontPx, gap);
+      // status strip
       ctx.fillStyle = "#101018";
       ctx.fillRect(48, 300, 160, 84);
       ctx.font = "bold 30px monospace";
       ctx.shadowColor = PAL.red;
       ctx.shadowBlur = 10;
       ctx.fillStyle = "#d84a3c";
-      ctx.fillText("NO", 128, 336);
-      ctx.shadowColor = PAL.tungsten;
-      ctx.fillStyle = deadN ? "#3a2a20" : PAL.tungsten;
-      ctx.fillText("VACANCY", 128, 372);
+      ctx.fillText(spec.strip[0]!, 128, 336);
+      ctx.shadowColor = spec.strip2;
+      ctx.font = "bold 24px monospace";
+      ctx.fillStyle = spec.strip2;
+      ctx.fillText(spec.strip[1]!, 128, 372);
       ctx.shadowBlur = 0;
       const tex = new THREE.CanvasTexture(c);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = 4;
       return tex;
     };
-    const st = signTex(true, true, false);
+    const st = signTex();
     this.disposables.push({ tex: st });
     const signMat = new THREE.MeshBasicMaterial({ map: st, transparent: true });
     this.disposables.push({ mat: signMat });
@@ -1094,39 +1610,38 @@ export class World3D {
     face2.rotation.y = Math.PI;
     g.add(face1, face2);
     this.disposables.push({ geo: face1.geometry });
-    g.position.set(-13, 0, -2.5);
-    g.rotation.y = 0.35;
+    g.position.set(spec.x, 0, spec.z);
+    g.rotation.y = spec.rotY;
     g.rotation.z = 0.015; // storm damage lean
     this.group.add(g);
     this.signGroup = g;
     this.signMaterial = signMat;
-    const l = this.pointLight(0xE6AD61, 7, 10, -13, 4.8, -2.1);
+    const l = this.pointLight(0xE6AD61, 7, 10, spec.x, 4.8, spec.z - 0.4);
     this.flickers.push({ light: l, mat: null, base: 7, style: 1, seed: 13 });
   }
 
   // ---------------------------------------------------------- atmosphere fx
   private buildAtmosphere(): void {
     if (this.lowQuality) return;
-    // dust motes drifting in the reception + garage light
-    const mote = (cx: number, cy: number, cz: number, n: number, seed: number): void => {
+    // dust motes drifting in the lit interiors
+    for (const d of this.theme.dust) {
       const geo = new THREE.BufferGeometry();
+      const n = 60;
       const pos = new Float32Array(n * 3);
-      const rnd = mulberry32(seed);
+      const rnd = mulberry32(d.seed);
       for (let i = 0; i < n; i++) {
-        pos[i * 3] = cx + (rnd() - 0.5) * 5;
-        pos[i * 3 + 1] = cy + rnd() * 2.2;
-        pos[i * 3 + 2] = cz + (rnd() - 0.5) * 5;
+        pos[i * 3] = d.x + (rnd() - 0.5) * 5;
+        pos[i * 3 + 1] = d.y + rnd() * 2.2;
+        pos[i * 3 + 2] = d.z + (rnd() - 0.5) * 5;
       }
       geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
       const mat = new THREE.PointsMaterial({ color: 0xbfc8cc, size: 0.045, transparent: true, opacity: 0.5, depthWrite: false });
       const pts = new THREE.Points(geo, mat);
-      pts.userData.seed = seed;
+      pts.userData.seed = d.seed;
       this.group.add(pts);
       this.dust.push(pts);
       this.disposables.push({ geo, mat });
-    };
-    mote(7.5, 0.8, -11.5, 60, 0xd057);
-    mote(23, 1.0, -16, 60, 0xd058);
+    }
   }
 
   private buildSky(): void {
@@ -1143,11 +1658,9 @@ export class World3D {
     const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xbfd0e8, size: 0.55, sizeAttenuation: true }));
     this.group.add(stars);
     this.disposables.push({ geo: starGeo, mat: stars.material as THREE.Material });
-    const moon = new THREE.Mesh(new THREE.SphereGeometry(4, 12, 12), new THREE.MeshBasicMaterial({ color: 0xdfe8f5 }));
+    const moon = new THREE.Mesh(new THREE.SphereGeometry(4, 12, 12), this.basic(0xdfe8f5));
     moon.position.set(60, 70, -110);
     this.group.add(moon);
-    this.disposables.push({ geo: moon.geometry, mat: moon.material as THREE.Material });
-    void MAP_BOUNDS;
   }
 
   // ------------------------------------------------------------------ storm
@@ -1244,25 +1757,42 @@ export class World3D {
     }
   }
 
-  /** cheap light culling: hide point lights the camera can't be lit by.
-   *  The radius multiplier is quality-dependent (Low halves it). */
+  /**
+   * Cheap light culling with a hard budget. Every visible point light costs
+   * per-fragment work on every lit surface, and the lot carries ~30 of them
+   * (lamps, porches, interior tubes, floods). Each frame the nearest
+   * LIGHT_BUDGET non-essential lights to the camera stay on and the rest are
+   * switched off — so the shader's light count stays constant (no program
+   * churn) and far-away fixtures stop costing anything. Essential lights
+   * (gate lamps, emergency circuits) are never culled; blackout kills every
+   * non-essential light outright.
+   */
   cullLights(cam: THREE.Vector3): void {
-    for (const m of this.managed) {
-      if (m.essential) continue;
-      const p = m.light.position;
-      const d = (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2;
-      m.light.visible = !this.blackout && d < (m.range * this.cullScale) ** 2;
+    if (this.blackout) {
+      for (const m of this.managed) if (!m.essential) m.light.visible = false;
+      return;
     }
+    const pool: { m: ManagedLight; d: number }[] = [];
+    for (const m of this.managed) {
+      if (m.essential) {
+        m.light.visible = true;
+        continue;
+      }
+      const p = m.light.position;
+      pool.push({ m, d: (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2 });
+    }
+    pool.sort((a, b) => a.d - b.d);
+    for (let i = 0; i < pool.length; i++) pool[i]!.m.light.visible = i < this.lightBudget;
   }
 
   /**
-   * Quality tiers: low = dust motes off + flicker flattened to steady + the
-   * light-cull radius halved. medium/high = full dressing; they differ only
-   * in renderer pixel ratio, which the engine owns (Engine.applyQuality).
+   * Quality tiers: low = dust motes off + flicker flattened to steady + a
+   * smaller light budget. medium/high = full dressing; they differ only in
+   * renderer pixel ratio, which the engine owns (Engine.applyQuality).
    */
   setQuality(q: "low" | "medium" | "high"): void {
     this.lowQuality = q === "low";
-    this.cullScale = this.lowQuality ? CULL_SCALE_LOW : CULL_SCALE_FULL;
+    this.lightBudget = this.lowQuality ? LIGHT_BUDGET_LOW : LIGHT_BUDGET_FULL;
     for (const pts of this.dust) pts.visible = !this.lowQuality;
     for (const f of this.flickers) {
       if (this.lowQuality) {
@@ -1271,25 +1801,30 @@ export class World3D {
         f.light.intensity = f.base;
       } else if (f.style0 !== undefined) {
         f.style = f.style0; // tier raised again: bring the flicker back
+        delete f.style0;
       }
     }
   }
 
   setGateOpen(open: boolean): void {
-    this.gateGroup.userData.targetX = open ? GATE.x - 8.4 : GATE.x + 0.4;
-    if (this.gateGroup.userData.targetX === undefined) this.gateGroup.userData.targetX = GATE.x + 0.4;
+    const gx = this.map.gate.x;
+    this.gateGroup.userData.targetX = open ? gx - 8.4 : gx + 0.4;
   }
 
   applyGate(dt: number): void {
-    const target = this.gateGroup.userData.targetX as number | undefined ?? GATE.x + 0.4;
+    const target = this.gateGroup.userData.targetX as number | undefined ?? this.map.gate.x + 0.4;
     this.gateGroup.position.x += (target - this.gateGroup.position.x) * Math.min(1, 2.2 * dt);
   }
 
+  /** free everything this instance built. The shared texture kit is borrowed,
+   *  not owned — it survives so the van and cart keep their materials. */
   dispose(): void {
     for (const d of this.disposables) {
       d.geo?.dispose();
       d.mat?.dispose();
-      d.tex?.dispose();
+      if (d.tex && !this.kit.has(d.tex)) d.tex.dispose();
     }
+    this.disposables = [];
+    this.group.clear();
   }
 }

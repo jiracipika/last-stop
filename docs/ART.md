@@ -59,6 +59,37 @@ direction now regression-tested in escape.spec); remote-entity interpolation har
 pre-fix buffer froze on late patches then fast-forwarded: the reported "enemy rubber
 banding"; remote-carried items now track the carrier's interpolated hold point).
 
+SHIPPED (2026-11-28): night-grade pass + junker doors that behave + the Starlite Drive-In.
+Evidence in `screenshots/sites/` (before/after pairs from the same fixed poses).
+
+- **The lot read as black between the lamps.** Before: exposure 1.12, ambient 0x22304a @ 0.75,
+  moon 0.65 — both junkers, the golf cart and most facades sat under the tonemap floor
+  (`screenshots/sites/before-*.png`). After: exposure 1.5, ambient 0x55688f @ 2.1, moon 2.4,
+  hemisphere 0.8 + site value. Still night — lamps own the warm pools — but silhouettes read.
+- **Indoor grade**: nothing casts shadows, so the stronger fill leaked through the roofs and lit
+  every room like noon. `bakeStatic` now halves the tint of scenery standing inside a room rect,
+  handing interiors back to their own tubes and bulbs.
+- **Light budget**: the sites carry ~30 point lights and every visible one costs per-fragment
+  work on every lit surface. `cullLights` keeps the nearest 14 (8 on Low) non-essential lights
+  on and switches the rest off — a constant shader light count, no program churn.
+- **Practicals where the objects are**: facade floods over the walkway (motel), garage bay
+  floods, a fifth motel lamp by the south-fence sedan; the cart carries an amber roof beacon
+  (slow blink parked, quick under way) and a canopy lamp; junkers get headlight rims and tail
+  lights; the van's livery is sized to the cargo flank.
+- **Junker doors behave like doors** (`world3d.animateHideDoors`): the driver door swings open,
+  stands 0.9 s, latches shut behind you and its dome light dies; it opens again to let you out
+  (1.1 s) and closes on its own. Trunk / bed / dumpster lids stay propped open while you are
+  inside (they are the only way to watch the lot) and close after you climb out. The old
+  behaviour held every leaf wide open for as long as someone was hidden.
+- **Steering reads**: the van's and the cart's front wheels hang off steer pivots and mirror
+  the server's own yaw rate (the view only reflects server physics).
+- **Sites are data**: `World3D` renders any `MapDef` — walls, floors, roofs, windows, plates,
+  lamps, interior lights, ground pools, stalls, puddles, props and hide doors all come from the
+  site; hand-placed furniture lives in one per-site dressing builder. The Starlite Drive-In
+  adds the screen tower (pale slab, faded title, steel legs + braces), speaker poles, a
+  pickup, a motorhome, a ticket booth, a projection tower, a climbing dome, a generator and
+  the booth's reels, each a prop kind in `buildProps`.
+
 | # | Slice | Severity | Player impact | Effort | Acceptance |
 |---|---|---|---|---|---|
 | 1 | Human playtest pass: feel constants (bob amp, FOV kick, coast, bump threshold, storm flash peak, lostYou floor) + hide/fairness feel + pull-away beat | high | everything tuned by math gets ears/eyes | S (review) | playtest notes → constant tweaks → one regression gate |

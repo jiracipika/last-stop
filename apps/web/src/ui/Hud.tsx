@@ -102,7 +102,10 @@ export function Hud({
   return (
     <div className="hud">
       <div className={`shift-directive ${hud.phase === "escape" ? "escape" : ""}`}>
-        <span>{hud.phase === "arrive" ? "00 / DRIVE-IN" : hud.phase === "escape" ? "03 / CLOCK OUT" : quotaMet || hud.partInstalled ? "02 / FINISH THE JOB" : "01 / RECOVERY SHIFT"}</span>
+        <span>
+          {hud.phase === "arrive" ? "00 / DRIVE-IN" : hud.phase === "escape" ? "03 / CLOCK OUT" : quotaMet || hud.partInstalled ? "02 / FINISH THE JOB" : "01 / RECOVERY SHIFT"}
+          {hud.solo && hud.round > 0 && <i className="round-tag"> · ROUND {hud.round}</i>}
+        </span>
         <b>{directive}</b>
         <small>{hud.phase === "arrive"
           ? iDrive ? "W/S throttle · A/D steer · Space brake · the clock starts when we park"
@@ -110,7 +113,9 @@ export function Hud({
           : hud.phase === "escape" ? "Driver: cab side · Passengers: open rear doors"
           : hud.carryBodyNick ? "Bodies ride the van: open rear doors, E to load"
           : hud.carrying ? "Open rear doors to load · RMB steadies fragile cargo"
-          : "E stows small loot · LMB hauls cargo · Q marks a find"}</small>
+          : "E stows small loot · LMB hauls cargo · Q marks a find"}
+          {" · "}{hud.mapName}
+        </small>
       </div>
 
       {/* drive-in course tracker: three gate pips + park note */}

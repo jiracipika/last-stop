@@ -82,13 +82,19 @@ describe("carrying", () => {
     await sleep(300);
   });
 
+  // The seed decides where the heavy lands. The longest legit approach in
+  // this lot (east alley -> laundry, doors included) measures ~29.6 s at walk
+  // speed, so the old 30 s walkTo cap failed on far seeds — a knife edge, not
+  // a carry bug (verified: identical walk timings on the pre-site code). The
+  // budget below clears that leg with room; the test still fails fast on a
+  // real wedge because the grab assertions do the judging.
   it("heavy items accept two handles and release one at a time", async () => {
     const heavyId = findItemByDef(host, "vending") ?? findItemByDef(host, "arcade") ?? findItemByDef(host, "freezer")
       ?? findItemByDef(host, "compressor") ?? findItemByDef(host, "fishtank") ?? findItemByDef(host, "clock");
     expect(heavyId).toBeTruthy();
     const item = stateOf(host).items.get(heavyId!)!;
-    await walkTo(host, item.x + 0.9, item.z, 0.8);
-    await walkTo(mate, item.x - 0.9, item.z, 0.8);
+    await walkTo(host, item.x + 0.9, item.z, 0.8, 50000);
+    await walkTo(mate, item.x - 0.9, item.z, 0.8, 50000);
     host.room.send("act", { k: "grab", id: heavyId });
     mate.room.send("act", { k: "grab", id: heavyId });
     await waitFor("both carrying", () => me(host).carrying === heavyId && me(mate).carrying === heavyId);
@@ -105,7 +111,7 @@ describe("carrying", () => {
     host.room.send("act", { k: "release", thrown: false });
     await sleep(400);
     expect(stateOf(host).items.get(heavyId!)!.state).toBe(0);
-  }, 60000);
+  }, 120000);
 
   // Grab with approach discipline: walk to the item's LIVE position (items
   // have physics and roll after spawn), get adjacent (d < 0.8 skips the LOS

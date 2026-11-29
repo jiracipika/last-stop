@@ -119,21 +119,56 @@ export function comboSeverity(modifiers: string[]): number {
  * used as a fallback rather than looping. The re-roll always replaces the
  * third pick with a DIFFERENT id (the rejected pick was spliced out), so the
  * dealt combo never equals the over-cap draw that triggered it. */
-export function pickModifiers(rng: () => number): string[] {
+export function pickModifiers(rng: () => number, cap = SEVERITY_CAP): string[] {
   const pool = [...MODIFIER_POOL];
   const out: string[] = [];
   for (let i = 0; i < 3; i++) {
     const idx = Math.floor(rng() * pool.length);
     out.push(pool.splice(idx, 1)[0]!);
   }
-  if (comboSeverity(out) > SEVERITY_CAP && pool.length > 0) {
+  if (comboSeverity(out) > cap && pool.length > 0) {
     const kept = out.slice(0, 2);
-    const safe = pool.filter((id) => comboSeverity([...kept, id]) <= SEVERITY_CAP);
+    const safe = pool.filter((id) => comboSeverity([...kept, id]) <= cap);
     const bag = safe.length > 0 ? safe : pool;
     const idx = Math.floor(rng() * bag.length);
     out[2] = bag[idx]!;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Solo run: one player, a string of rounds, each one meaner. A round is one
+// shift; clearing it (escaping with the quota) banks the salvage and deals the
+// next site. A wipe or a timeout ends the run. Round 1 is the plain solo shift.
+// ---------------------------------------------------------------------------
+export const SOLO = {
+  /** quota multiplier growth per round cleared (1 + STEP x (round - 1)) */
+  QUOTA_STEP: 0.1,
+  QUOTA_MAX: 1.6,
+  /** Caretaker speed bonus growth per round cleared (added to every state) */
+  SPEED_STEP: 0.04,
+  SPEED_MAX: 0.2,
+  /** shift seconds shaved per round cleared */
+  TIME_STEP: 20,
+  TIME_MIN: 480,
+  /** the severity cap on the modifier deal loosens as the run goes on */
+  SEVERITY_STEP: 0.06,
+  SEVERITY_MAX: 2.6,
+} as const;
+
+const roundN = (round: number): number => Math.max(1, Math.floor(round));
+
+export function soloQuotaMul(round: number): number {
+  return Math.min(SOLO.QUOTA_MAX, 1 + SOLO.QUOTA_STEP * (roundN(round) - 1));
+}
+export function soloSpeedBonus(round: number): number {
+  return Math.min(SOLO.SPEED_MAX, SOLO.SPEED_STEP * (roundN(round) - 1));
+}
+export function soloSeconds(modifiers: string[], round: number): number {
+  return Math.max(SOLO.TIME_MIN, missionSeconds(modifiers) - SOLO.TIME_STEP * (roundN(round) - 1));
+}
+export function soloSeverityCap(round: number): number {
+  return Math.min(SOLO.SEVERITY_MAX, SEVERITY_CAP + SOLO.SEVERITY_STEP * (roundN(round) - 1));
 }
 
 /** Quota as a fraction of total spawned value. More players -> stricter, but
@@ -182,6 +217,19 @@ export interface MissionResults {
   /** Actual shift length in seconds, measured from the scavenge start (end of
    * briefing) to the outcome moment. */
   shiftSeconds: number;
+  /** site the shift was worked */
+  mapId?: string;
+  mapName?: string;
+  /** solo run bookkeeping; absent on co-op shifts */
+  solo?: {
+    round: number;
+    /** rounds cleared before this shift, plus this one when it escaped */
+    roundsCleared: number;
+    /** total salvage banked across the run, including this shift when escaped */
+    banked: number;
+    /** this shift was the last of the run (wipe / timeout) */
+    runOver: boolean;
+  };
   awards: {
     loudest?: { nick: string; noise: number };
     biggestMistake?: { nick: string; loss: number; item: string };

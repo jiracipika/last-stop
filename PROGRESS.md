@@ -2,7 +2,50 @@
 
 One complete, replayable mission first; then expand. This file is the resume point.
 
-## Status: first release playable end-to-end (2026-11-05) — art slice 1 + hiding/customization + presence/content + feel/perf/debrief + debrief-data/audio-vocab/modifiers + chaseSid/storm + title/presets/balance + co-op-presence/loot + balance-cap/perf/personnel + briefing/polish + netcode-smoothing/hide-visibility + pull-away/QoL + late-crew + playability + remote-entity-interp + night-shift-ui-craft slices (2026-11-06/21)
+## Status: first release playable end-to-end (2026-11-05) — art slice 1 + hiding/customization + presence/content + feel/perf/debrief + debrief-data/audio-vocab/modifiers + chaseSid/storm + title/presets/balance + co-op-presence/loot + balance-cap/perf/personnel + briefing/polish + netcode-smoothing/hide-visibility + pull-away/QoL + late-crew + playability + remote-entity-interp + night-shift-ui-craft slices (2026-11-06/21) + night-grade/sites/solo slice (2026-11-29)
+
+### Night grade + working junker doors + Starlite Drive-In + solo run (2026-11-28/29) — done, ladder untuned
+
+The visual pass, the "objects that don't behave" fixes, a second site and
+round-based singleplayer, landed together because they share one refactor:
+the motel stopped being hard-coded and became data.
+
+- **Maps as data** (verified: `sites.test.ts` 10/10): `buildMap()` turns a
+  `MapInput` into a `MapDef` (walls, rooms, props, nav, patrols, spawns,
+  course, hide spots, theme). `World`, `Enemy`, the engine and `World3D` all
+  read `this.map`; the old module exports (`WALLS`, `NAV_*`, …) are aliases
+  of the motel. Both sites share one lot envelope (west gate, road, finish,
+  van/cart/player starts), so bounds, clamps and course stay site-independent.
+- **Starlite Drive-In** (`packages/shared/src/map-drivein.ts`, strict-validated):
+  screen tower, snack-bar block, generator shed, fenced impound pen with a gap,
+  11 doors, 7 patrol routes, 36 loot + 3 part spawns, 4 hide spots. Verified
+  in the browser: server and client both report `drivein`, and a crew room
+  shows the new site after a cleared round (that was a real bug — the room
+  kept the old site; `returnToLobby` now applies the next map).
+- **Junker doors**: a state machine (closed → enter → settle → exit → closed).
+  Car doors swing open, latch shut behind you and reopen on the way out; lids
+  stay open; a dome light marks occupancy. Verified in the browser by reading
+  the hinge angle at each step: 0 → −1.29 → 0 (latched) → −1.34 → 0.
+- **Van/cart**: larger livery on the van, brighter cart body with an amber
+  beacon, and both now steer their front wheels on pivots instead of sliding.
+- **Solo run**: a sealed one-seat room with a round ladder — quota ×1.10 per
+  round (cap 1.6), clock −20 s (floor 480), Caretaker +4 % speed (cap +20 %),
+  severity cap +0.06 (cap 2.6), site alternating each round, banked salvage,
+  gas stop between rounds, wipe or timeout ends the run. Verified by
+  `solo.test.ts` 8/8 including a real-socket run: clear round 1 → gas stop →
+  round 2 on the drive-in → timeout → fresh run; plus 3 e2e specs.
+- **Guessed, not verified: the ladder numbers are a design choice nobody has
+  played.** They are monotonic and capped and the arithmetic is tested; whether
+  round 5 feels fair is unknown. Tune from `SOLO` in `mission.ts`.
+- **Gate**: tsc ×3 clean; build clean; server suite **163/163 (32 files)**;
+  Playwright **18 passed, 0 failed** with 2 recovered on retry (golf-cart walk
+  prompt, "Take the wheel" seat poll — the documented SwiftShader timing
+  family, not new failures). FPS floor on SwiftShader: ~3.0 → ~4.7 fps, lights
+  30 → 17.
+- **Test fix, not a product fix**: the heavy two-handle carry test walked a
+  29.6 s leg under a 30 s cap and failed on far seeds. Walk timings are
+  identical on the pre-refactor code (A/B on a baseline worktree), so the
+  budget was raised to 50 s / 120 s rather than the test being made looser.
 
 ### Night-shift UI craft pass: contrast, one voice, states, motion, meta (2026-11-21) — done
 

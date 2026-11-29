@@ -7,9 +7,9 @@
 | 🧪 **Beta** | <https://laststopbeta.vercel.app> |
 | 📦 **Source** | <https://github.com/jiracipika/last-stop> |
 
-**A 1–4 player online co-op horror-comedy shift.** Your crew's recovery van died outside the Pale
-Lantern Motel. Haul the valuables out, find a distributor cap, fix the van, and drive out before
-The Caretaker decides you're part of the inventory.
+**A 1–4 player online co-op horror-comedy shift — or a solo run of escalating rounds.** Your crew's
+recovery van died on the night shift. Haul the valuables out, find a distributor cap, fix the van,
+and drive out before The Caretaker decides you're part of the inventory.
 
 Inspired by the *feeling* of R.E.P.O., RV There Yet?, and Lethal Company — all mechanics, art,
 audio, characters, and code here are original. Everything is procedural: no asset packs, no
@@ -42,16 +42,17 @@ Vercel game domains use the public Funnel endpoint by default. See *Hosting* to 
 server or configure a different endpoint.
 
 Open <http://localhost:5173>. One player picks a name/color and **Start a new shift**; the others
-enter the 5-letter code (or the invite link `?room=CODE`). Ready up, host starts. Solo practice
-works the same way — heavy items get lighter and quota scales down.
+enter the 5-letter code (or the invite link `?room=CODE`). Ready up, the host picks the site,
+host starts. A one-person crew works the same way (heavy items get lighter and quota scales
+down). **Solo run** is the single-player mode: no lobby dance, round after round — see below.
 
 ### Tests
 
 ```bash
-pnpm test          # server suite: map integrity, lobby, carrying, mission arcs, anti-cheat
+pnpm test          # server suite: site integrity, lobby, carrying, mission arcs, solo run, anti-cheat
 pnpm typecheck     # tsc across all packages
 pnpm build         # vite web build + esbuild server bundle
-pnpm e2e           # Playwright: two real browsers, one room, join-by-code, full start flow
+pnpm e2e           # Playwright: two real browsers, one room, join-by-code, full start flow, solo run
 ```
 
 ---
@@ -89,6 +90,7 @@ shown on touch layouts.
    **gas station** (south-west corner): a $10 personal allowance buys a **truck-stop coffee**
    ($4, faster stamina regen all shift) or the **torchlight flashlight** ($7, arms your F key —
    it matters on BLACKOUT nights). One of each per stop; the allowance restocks after every shift.
+   The host also picks **tonight's site** (Switch site); the lot behind the panel swaps at once.
 2. Briefing (5 s): three random modifiers are announced — over the van already parked on the old
    road, because the shift now opens with the **drive-in course**.
 3. **Drive-in (~20 s)**: the whole crew rides in the van, **one random member at the wheel**.
@@ -118,6 +120,42 @@ Failure states are explicit: **timeout** (shift ran out), **wipe** (everyone dow
 without the quota is impossible — the gate needs both. Downed players bleed out in 60 s unless a
 teammate holds E for 5 s. Dead players spectate (button cycles teammates) — but their body stays
 on the lot, and hauling it is slow, loud and worth it.
+
+### Recovery sites
+
+Two sites share one lot envelope (same fence line, west gate, old road and drive-in course), so
+the van, the cart, the clock and the escape never change — everything inside the fence does.
+Doors, hiding spots, the nav graph The Caretaker walks, loot spawns and the light plot are data
+(`packages/shared/src/map.ts` + `map-*.ts`); `validateMap()` checks each site's nav edges against
+walls *and* props, loot reachability, the drive-in approach and the gate lanes on every test run.
+
+- **Pale Lantern Motel** — the original: front rooms off a walkway, a reel-to-reel corridor,
+  laundry / maintenance / boiler / storage behind it, the repair garage east, two junker sedans
+  and the passage dumpster to hide in.
+- **Starlite Drive-In** — a dead outdoor theater. A 7.5 m screen tower across the north-west with
+  a dead lane behind it, a parking field of speaker poles and stalls, a snack-bar block (snack
+  bar, kitchen, storeroom; reel corridor; projection booth, office, cold store), a generator
+  shed on the service yard, a playground, and an impound pen in the south-east. Hiding spots: the
+  station wagon's cabin, the pickup's bed, the pen sedan's trunk, the yard dumpster.
+
+In a co-op room the host picks the site in the crew room. A solo run rotates sites every round.
+
+### Solo run
+
+**Solo run** on the title opens a sealed one-seat room and chains rounds (each round is one
+shift):
+
+- **Clock in** from the crew room — no ready-up. Round 1 is the plain solo shift.
+- **Clear a round** (escape with the quota) → its salvage is **banked**, the round counter steps
+  up, and the next round is dealt on the **other site** with: quota ×1.10 per round cleared
+  (cap ×1.6), the shift clock −20 s per round (floor 8:00), The Caretaker +4% speed per round
+  (cap +20%), and a looser cap on how nasty the three modifiers may stack.
+- **Next round** rolls straight in; **Gas stop first** detours through the crew room to spend the
+  restocked allowance (the torchlight, once bought, is yours for the whole run).
+- **A wipe or a timeout ends the run.** The debrief becomes the run report — rounds cleared,
+  total banked — and your deepest run is kept in the personnel file.
+
+The ladder lives in `SOLO` (`packages/shared/src/mission.ts`): pure functions, pinned by tests.
 
 ### Cargo
 

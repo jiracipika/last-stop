@@ -1,7 +1,8 @@
 // Crew room overlay: roster, ready-up, invite code, host start + the
-// gas-station stop (per-player pre-shift shop).
+// gas-station stop (per-player pre-shift shop). Doubles as the solo run's
+// staging room: no ready-up, one "Clock in", the round ladder on show.
 import React, { useState } from "react";
-import { SHOP } from "@last-stop/shared";
+import { SHOP, MAPS, MAP_IDS } from "@last-stop/shared";
 import { crewHex } from "../game/palette.js";
 import { CrewOptions, HEADGEAR } from "./CrewOptions.js";
 import { CoffeeIcon, FlashlightIcon } from "./icons.js";
@@ -41,9 +42,19 @@ export function LobbyOverlay({
   const allReady = players.every(({ p }) => p.ready && p.connected);
   const connected = net.status === "connected";
   const taken = players.filter(({ sid }) => sid !== net.sid).map(({ p }) => p.color);
+  const solo = st.solo;
+  // the round on deck: the server keeps the ladder (0 = fresh run, round 1)
+  const round = Math.max(1, st.round);
+  const nextSite = MAPS[st.nextMapId] ?? MAPS.motel!;
+  const canPickSite = !!me?.host && connected && st.phase === "lobby";
 
   // /?code= pre-fills the title screen's join field (Title.inviteCodeFromUrl)
   const inviteLink = `${location.origin}${location.pathname}?code=${hud.roomCode}`;
+
+  const switchSite = (): void => {
+    const idx = MAP_IDS.indexOf(st.nextMapId as (typeof MAP_IDS)[number]);
+    net.act("map", { id: MAP_IDS[(idx + 1) % MAP_IDS.length] });
+  };
 
   return (
     <div className="lobby">
@@ -65,7 +76,7 @@ export function LobbyOverlay({
                   </span>
                   <span className="gas-price">${item.price}</span>
                 </div>
-                <p>{item.desc}</p>
+                <p>{item.desc}{solo && item.id === "flashlight" ? " In a solo run the torch is yours for every round." : ""}</p>
                 <button
                   className="btn small"
                   disabled={!connected || !me || owned || (me?.budget ?? 0) < item.price}
@@ -80,42 +91,71 @@ export function LobbyOverlay({
         <p className="hint">Supplies are optional. Buy them before the crew leaves.</p>
       </div>
       <div className="lobby-panel">
-        <h2>Crew Room</h2>
-        <div className="invite">
-          <span>
-            Room code <b className="code">{hud.roomCode}</b>
-          </span>
-          <button
-            className="btn small"
-            onClick={() => {
-              void navigator.clipboard?.writeText(inviteLink).then(
-                () => {
-                  setCopied(true);
-                  window.setTimeout(() => setCopied(false), 1500);
-                },
-                () => undefined,
-              );
-            }}
-          >
-            {copied ? "Copied" : "Copy invite link"}
-          </button>
-        </div>
+        <h2>{solo ? "Solo Run" : "Crew Room"}</h2>
+        {solo ? (
+          <div className="run-card" role="status">
+            <div className="run-round">ROUND <b>{round}</b></div>
+            <div className="run-stats">
+              <span>{st.roundsCleared} cleared</span>
+              <span><b>${st.banked}</b> banked</span>
+            </div>
+            <p className="hint">
+              Clear a round to bank its salvage and climb: the quota rises, the clock shrinks, the
+              Caretaker quickens, and every round moves to the other site. A wipe or a timeout ends the run.
+            </p>
+          </div>
+        ) : (
+          <div className="invite">
+            <span>
+              Room code <b className="code">{hud.roomCode}</b>
+            </span>
+            <button
+              className="btn small"
+              onClick={() => {
+                void navigator.clipboard?.writeText(inviteLink).then(
+                  () => {
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1500);
+                  },
+                  () => undefined,
+                );
+              }}
+            >
+              {copied ? "Copied" : "Copy invite link"}
+            </button>
+          </div>
+        )}
         <ul className="roster">
           {players.map(({ sid, p }) => (
             <li key={sid} className={p.connected ? "" : "dc"}>
               <span className="dot" style={{ background: crewHex(p.color) }} />
               <span className="nick">{p.nick}{sid === net.sid ? " (you)" : ""}<small>{HEADGEAR[p.hat]}</small></span>
-              {p.host && <span className="host-tag">host</span>}
-              <span className={`ready ${p.ready ? "on" : ""}`}>{p.ready ? "READY" : "warming up"}</span>
+              {p.host && !solo && <span className="host-tag">host</span>}
+              {!solo && <span className={`ready ${p.ready ? "on" : ""}`}>{p.ready ? "READY" : "warming up"}</span>}
               {!p.connected && <span className="dc-tag">reconnecting…</span>}
             </li>
           ))}
-          {Array.from({ length: Math.max(0, 4 - players.length) }).map((_, i) => (
+          {!solo && Array.from({ length: Math.max(0, 4 - players.length) }).map((_, i) => (
             <li key={`empty${i}`} className="empty">
               <span className="dot ghost" /> waiting for a coworker…
             </li>
           ))}
         </ul>
+        {/* the site the next shift is worked; the lot behind this panel is
+            already showing it */}
+        <div className="site-pick">
+          <span className="site-label">TONIGHT’S SITE</span>
+          <b className="site-name">{nextSite.name}</b>
+          <button
+            className="btn small"
+            aria-label="Switch site"
+            disabled={!canPickSite}
+            onClick={switchSite}
+          >
+            Switch site
+          </button>
+        </div>
+        <p className="hint site-tagline">{nextSite.tagline}</p>
         {me && (outfit ? (
           <div className="lobby-outfit">
             <CrewOptions color={outfit.color} hat={outfit.hat} taken={taken}
@@ -131,19 +171,27 @@ export function LobbyOverlay({
           <button className="btn small ghost outfit-button" onClick={() => setOutfit({ color: me.color, hat: me.hat })}>Edit outfit</button>
         ))}
         <div className="lobby-actions">
-          <button className="btn" disabled={!me || !connected} onClick={() => net.act("ready")}>
-            {me?.ready ? "Not ready" : "Ready up"}
-          </button>
-          {me?.host && (
-            <button className="btn primary" disabled={!connected || !allReady || players.length === 0 || !!outfit} onClick={() => net.act("start")}>
-              Start the shift {players.length === 1 ? "(solo practice)" : `(${players.length} crew)`}
+          {solo ? (
+            <button className="btn primary" aria-label="Clock in" disabled={!connected || !me || !!outfit} onClick={() => net.act("start")}>
+              Clock in — Round {round}
             </button>
+          ) : (
+            <>
+              <button className="btn" disabled={!me || !connected} onClick={() => net.act("ready")}>
+                {me?.ready ? "Not ready" : "Ready up"}
+              </button>
+              {me?.host && (
+                <button className="btn primary" disabled={!connected || !allReady || players.length === 0 || !!outfit} onClick={() => net.act("start")}>
+                  Start the shift {players.length === 1 ? "(solo practice)" : `(${players.length} crew)`}
+                </button>
+              )}
+            </>
           )}
           <button className="btn ghost" onClick={onLeave}>
-            Leave
+            {solo ? "End run" : "Leave"}
           </button>
         </div>
-        {me?.host && !allReady && <p className="hint">Start the shift when everyone is ready.</p>}
+        {!solo && me?.host && !allReady && <p className="hint">Start the shift when everyone is ready.</p>}
       </div>
     </div>
   );

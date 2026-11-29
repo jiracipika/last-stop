@@ -1,7 +1,7 @@
 // Results screen: DUSTPAN RECOVERY shift report (debrief) — outcome, crew
 // ledger, employee file, management notes, personnel file, instant replay.
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { MODIFIERS, type MissionAwardRow, type MissionResults } from "@last-stop/shared";
+import { MODIFIERS, MAPS, type MissionAwardRow, type MissionResults } from "@last-stop/shared";
 import { crewHex } from "../game/palette.js";
 import type { HudState } from "../game/store.js";
 import type { Net } from "../net.js";
@@ -51,6 +51,9 @@ const BEST_KEY = "laststop.best";
 interface PersonnelBest {
   haul?: number;
   time?: number;
+  /** deepest solo run: rounds cleared, and the salvage banked getting there */
+  rounds?: number;
+  banked?: number;
 }
 
 function loadBest(): PersonnelBest {
@@ -61,6 +64,8 @@ function loadBest(): PersonnelBest {
     return {
       haul: typeof p.haul === "number" ? p.haul : undefined,
       time: typeof p.time === "number" ? p.time : undefined,
+      rounds: typeof p.rounds === "number" ? p.rounds : undefined,
+      banked: typeof p.banked === "number" ? p.banked : undefined,
     };
   } catch {
     return {};
@@ -110,15 +115,26 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
 
   const outcome = hud.outcome || results?.outcome || "";
   const win = outcome === "escaped";
+  // solo run bookkeeping (server-stamped on the results payload)
+  const solo = results?.solo ?? null;
+  const siteName = (results?.mapName || hud.mapName || "PALE LANTERN").toUpperCase();
+  // the site the next solo round moves to (the server rotates it on a clear)
+  const nextSiteName = (MAPS[net.state?.nextMapId ?? ""] ?? MAPS.motel!).name;
 
   // 2-4 management notes, sampled without replacement on mount.
   const [notes] = useState<string[]>(() => pickNotes(outcome, 2 + Math.floor(Math.random() * 3)));
 
-  const outcomeTitle =
-    outcome === "escaped" ? "GOT OUT ALIVE" : outcome === "wipe" ? "CREW WIPED" : outcome === "timeout" ? "OVERRUN AT DAWN" : "SHIFT OVER";
+  const outcomeTitle = solo
+    ? solo.runOver
+      ? "RUN OVER"
+      : `ROUND ${solo.round} CLEARED`
+    : outcome === "escaped" ? "GOT OUT ALIVE" : outcome === "wipe" ? "CREW WIPED" : outcome === "timeout" ? "OVERRUN AT DAWN" : "SHIFT OVER";
   const outcomeClass = win ? "win" : "loss";
-  const outcomeLine =
-    outcome === "escaped"
+  const outcomeLine = solo
+    ? solo.runOver
+      ? `The run stops at round ${solo.round}. ${solo.roundsCleared} cleared, ${money(solo.banked)} banked. Payroll has been notified.`
+      : `Round ${solo.round} is in the books: ${money(results?.salvage ?? 0)} banked, ${solo.roundsCleared} cleared. The next site is already lit.`
+    : outcome === "escaped"
       ? results && !results.quotaMet
         ? "Out the gate short of quota. Management will be scheduling a meeting about it."
         : "Quota met, van loaded, crew aboard. Nobody made eye contact on the way out."
@@ -127,7 +143,9 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
         : outcome === "wipe"
           ? "The night shift is not currently accepting new applicants."
           : "The printer jammed. The meeting will continue until morale improves.";
-  const stamp = win ? "PAID IN FULL" : outcome === "wipe" ? "POSITIONS CLOSED" : outcome === "timeout" ? "DO NOT RE-ENTER" : "FILED";
+  const stamp = solo
+    ? solo.runOver ? "RUN CLOSED" : "ROUND FILED"
+    : win ? "PAID IN FULL" : outcome === "wipe" ? "POSITIONS CLOSED" : outcome === "timeout" ? "DO NOT RE-ENTER" : "FILED";
 
   const conditions = hud.modifiers.map((m) => MODIFIERS[m]?.name ?? m.toUpperCase()).join(" · ") || "STANDARD DREAD";
   const awardsCount = results ? Object.values(results.awards).filter(Boolean).length : 0;
@@ -146,6 +164,7 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
   const [best, setBest] = useState<PersonnelBest>(loadBest);
   const [newHaul, setNewHaul] = useState(false);
   const [newTime, setNewTime] = useState(false);
+  const [newRun, setNewRun] = useState(false);
 
   useEffect(() => {
     if (!results || bestRef.current === hud.resultsJson) return;
@@ -154,6 +173,7 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
     const next: PersonnelBest = { ...prev };
     let haulPB = false;
     let timePB = false;
+    let runPB = false;
     const haul = Math.round(results.salvage);
     if (typeof prev.haul === "number") {
       if (haul > prev.haul) {
@@ -162,6 +182,16 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
       }
     } else {
       next.haul = haul;
+    }
+    // solo run: the record is the deepest run (rounds cleared), banked as tie-break
+    if (results.solo && results.solo.roundsCleared > 0) {
+      const deeper = typeof prev.rounds !== "number" || results.solo.roundsCleared > prev.rounds ||
+        (results.solo.roundsCleared === prev.rounds && results.solo.banked > (prev.banked ?? 0));
+      if (deeper) {
+        next.rounds = results.solo.roundsCleared;
+        next.banked = Math.round(results.solo.banked);
+        runPB = true;
+      }
     }
     if (win && typeof results.shiftSeconds === "number") {
       const t = Math.max(0, Math.round(results.shiftSeconds));
@@ -182,6 +212,7 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
     setBest(next);
     setNewHaul(haulPB);
     setNewTime(timePB);
+    setNewRun(runPB);
   }, [results, win, hud.resultsJson]);
 
   return (
@@ -191,9 +222,9 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
           <span className="report-brand">DUSTPAN RECOVERY CO.</span>
           <span className="report-motto">WE TOW REGRETS</span>
         </div>
-        <div className="report-doc">SHIFT REPORT — PALE LANTERN SITE</div>
+        <div className="report-doc">SHIFT REPORT — {siteName} SITE</div>
         <div className="report-meta">
-          FORM 2AM-B · ROOM {hud.roomCode || "-----"} · CREW OF {crewSize}
+          FORM 2AM-B · ROOM {hud.roomCode || "-----"} · {solo ? `SOLO RUN · ROUND ${solo.round}` : `CREW OF ${crewSize}`}
           {shiftLen && <> · SHIFT LENGTH {shiftLen}</>} · SITE CONDITIONS: {conditions}
         </div>
 
@@ -205,6 +236,26 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
           <span className={`report-stamp ${outcomeClass}`}>{stamp}</span>
         </div>
         <p className="report-line">{outcomeLine}</p>
+
+        {solo && (
+          <div className="run-summary" role="status">
+            <div className="report-sec">{solo.runOver ? "THE RUN" : "THE RUN SO FAR"}</div>
+            <div className="results-summary">
+              <div>
+                <b>{solo.roundsCleared}</b>
+                <span>rounds cleared</span>
+              </div>
+              <div>
+                <b>{money(solo.banked)}</b>
+                <span>banked this run</span>
+              </div>
+              <div>
+                <b>{solo.runOver ? "—" : `ROUND ${solo.round + 1}`}</b>
+                <span>{solo.runOver ? "run over" : `next: ${nextSiteName}`}</span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {results && crewSize > 0 && (
           <>
@@ -307,10 +358,13 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
           </ul>
         </div>
 
-        {(best.haul !== undefined || best.time !== undefined) && (
+        {(best.haul !== undefined || best.time !== undefined || best.rounds !== undefined) && (
           <div className="personnel">
             <div className="report-sec">PERSONNEL FILE — PERMANENT RECORD</div>
             <ul>
+              {best.rounds !== undefined && (
+                <li className={newRun ? "record" : undefined}>deepest solo run {best.rounds} round{best.rounds === 1 ? "" : "s"}{best.banked !== undefined ? ` (${money(best.banked)} banked)` : ""}</li>
+              )}
               {best.haul !== undefined && (
                 <li className={newHaul ? "record" : undefined}>best haul {money(best.haul)}</li>
               )}
@@ -322,9 +376,22 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
         )}
 
         <div className="results-actions">
-          <button className="btn primary" onClick={() => net.act("replay")}>
-            Run it back
-          </button>
+          {solo ? (
+            <>
+              <button className="btn primary" onClick={() => net.act("replay")}>
+                {solo.runOver ? "New run" : "Next round"}
+              </button>
+              {!solo.runOver && (
+                <button className="btn" onClick={() => net.act("lobby")}>
+                  Gas stop first
+                </button>
+              )}
+            </>
+          ) : (
+            <button className="btn primary" onClick={() => net.act("replay")}>
+              Run it back
+            </button>
+          )}
           <button
             className="btn"
             onClick={() => {
@@ -335,7 +402,13 @@ export function ResultsOverlay({ hud, net }: { hud: HudState; net: Net }): React
             Back to title
           </button>
         </div>
-        <p className="hint">“Run it back” returns everyone to the gas stop to buy supplies and ready up for a fresh shift.</p>
+        <p className="hint">
+          {solo
+            ? solo.runOver
+              ? "“New run” walks you back into the crew room to start again from round 1."
+              : "“Next round” rolls straight into the next shift. “Gas stop first” detours through the crew room to spend your allowance."
+            : "“Run it back” returns everyone to the gas stop to buy supplies and ready up for a fresh shift."}
+        </p>
       </div>
     </div>
   );

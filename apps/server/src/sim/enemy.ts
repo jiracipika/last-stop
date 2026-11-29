@@ -3,10 +3,11 @@
 // Closed doors must be forced; players standing near a door slow it down.
 
 import {
-  ENEMY, SEAT, NAV_NODES, NAV_INDEX, NAV_ADJ, navPath, nearestNavNode, PATROL_ROUTES,
+  ENEMY, SEAT, navPath, nearestNavNode,
   doorAabb, moveToward, segHitsAabb, dist2d, angleDiff, mulberry32,
 } from "@last-stop/shared";
 import type { World } from "./world.js";
+import type { MapDef } from "@last-stop/shared";
 
 export type AIState = "patrol" | "investigate" | "chase" | "windup" | "recover" | "forcedoor";
 
@@ -54,11 +55,17 @@ export class CaretakerAI {
     this.rng = mulberry32(0x9e3779b9);
   }
 
+  /** the site this world plays on (nav graph + patrol routes live on it) */
+  private get map(): MapDef {
+    return this.world.map;
+  }
+
   reset(rng: () => number): void {
     this.rng = rng;
-    this.route = PATROL_ROUTES[Math.floor(rng() * PATROL_ROUTES.length)]!;
+    const { map } = this;
+    this.route = map.patrolRoutes[Math.floor(rng() * map.patrolRoutes.length)]!;
     this.routeI = Math.floor(rng() * this.route.length);
-    const start = NAV_NODES[NAV_INDEX.get(this.route[this.routeI]!)!];
+    const start = map.navNodes[map.navIndex.get(this.route[this.routeI]!)!];
     this.x = start!.x;
     this.z = start!.z;
     this.yaw = 0;
@@ -90,7 +97,9 @@ export class CaretakerAI {
     const esc = this.world.escalation === 3 ? 1.3 : this.world.escalation === 2 ? 1.15 : 1;
     // AMPED UP stacks with escalation, but the night only gets so fast:
     // unclamped, esc3+wired put chase at 7.1 m/s vs sprint 5.2 — unwinnable.
-    return Math.min(esc * (this.world.modifiers.includes("wired") ? 1.2 : 1), 1.3);
+    // A solo run's later rounds raise the whole ceiling by roundSpeedBonus.
+    const bonus = 1 + this.world.roundSpeedBonus;
+    return Math.min(esc * (this.world.modifiers.includes("wired") ? 1.2 : 1) * bonus, 1.3 * bonus);
   }
 
   hearingMul(): number {
@@ -114,9 +123,10 @@ export class CaretakerAI {
   }
 
   setPathTo(x: number, z: number): void {
-    const from = nearestNavNode(this.x, this.z);
-    const to = nearestNavNode(x, z);
-    this.path = navPath(from, to);
+    const { map } = this;
+    const from = nearestNavNode(this.x, this.z, map);
+    const to = nearestNavNode(x, z, map);
+    this.path = navPath(from, to, map);
     this.pathI = 0;
   }
 
@@ -164,7 +174,7 @@ export class CaretakerAI {
 
   currentWaypoint(): { x: number; z: number } | null {
     if (this.pathI < this.path.length) {
-      const n = NAV_NODES[this.path[this.pathI]!]!;
+      const n = this.map.navNodes[this.path[this.pathI]!]!;
       return { x: n.x, z: n.z };
     }
     return null;
@@ -251,16 +261,17 @@ export class CaretakerAI {
       if (this.rng() < 0.12) this.routeDir *= -1;
       if (this.rng() < 0.15) {
         // detour to a random neighbor of the current node
-        const cur = nearestNavNode(this.x, this.z);
-        const nbs = NAV_ADJ[cur]!;
+        const { map } = this;
+        const cur = nearestNavNode(this.x, this.z, map);
+        const nbs = map.navAdj[cur]!;
         if (nbs.length) {
-          const nb = NAV_NODES[nbs[Math.floor(this.rng() * nbs.length)]!]!;
+          const nb = map.navNodes[nbs[Math.floor(this.rng() * nbs.length)]!]!;
           this.setPathTo(nb.x, nb.z);
           return;
         }
       }
       this.routeI = (this.routeI + this.routeDir + this.route.length) % this.route.length;
-      const node = NAV_NODES[NAV_INDEX.get(this.route[this.routeI]!)!];
+      const node = this.map.navNodes[this.map.navIndex.get(this.route[this.routeI]!)!];
       if (node) this.setPathTo(node.x, node.z);
       return;
     }
@@ -483,8 +494,9 @@ export class CaretakerAI {
     if (this.stuckT > 1.2) {
       this.stuckT = 0;
       // snap onto the nearest node and rebuild the path from there
-      const cur = nearestNavNode(this.x, this.z);
-      const n = NAV_NODES[cur]!;
+      const { map } = this;
+      const cur = nearestNavNode(this.x, this.z, map);
+      const n = map.navNodes[cur]!;
       this.x = n.x;
       this.z = n.z;
       this.setPathTo(this.investX || n.x, this.investZ || n.z);

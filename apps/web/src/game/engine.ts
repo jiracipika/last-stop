@@ -5,10 +5,10 @@
 // camera from the attract path to the gameplay path (see setAttract).
 import * as THREE from "three";
 import {
-  vanLocalToWorld, vanWorldToLocal, vanRearHandles, AABB, HIDE, DOORS, doorAabb, STATIC_COLLIDERS, ITEM_DEFS, PLAYER, VAN, VAN_START, CARRY, HIDE_SPOTS, dist2d, clamp,
-  CART, CART_START, SEAT, stowable, COURSE, missionSeconds,
-  SnapBuf, LOS_BLOCKERS, hasLineOfSight,
-  type RoomState, type PlayerState, QUICK_MESSAGES,
+  vanLocalToWorld, vanWorldToLocal, vanRearHandles, AABB, HIDE, doorAabb, ITEM_DEFS, PLAYER, VAN, CARRY, dist2d, clamp,
+  CART, SEAT, stowable, missionSeconds, soloSeconds,
+  SnapBuf, hasLineOfSight, mapById, DEFAULT_MAP_ID,
+  type RoomState, type PlayerState, type MapDef, QUICK_MESSAGES,
 } from "@last-stop/shared";
 import { World3D } from "./world3d.js";
 import { VanView } from "./van3d.js";
@@ -47,6 +47,18 @@ interface TargetInfo {
 }
 
 const clamp01 = (v: number) => clamp(v, 0, 1);
+const DEFAULT_MAP_COURSE = mapById(DEFAULT_MAP_ID).course;
+
+// ---- night grade ----
+// The lot used to sit nearly black between the lamps: wrecks, the cart and
+// whole facades fell below the tonemap floor. The fill below keeps it night
+// (cool, low-sun) while making silhouettes readable — lamps still own the
+// pools of warm light, the fill only lifts the shadows off pure black.
+const NIGHT_EXPOSURE = 1.5;
+const NIGHT_AMBIENT = 0x55688f;
+const NIGHT_AMBIENT_I = 2.1;
+const NIGHT_MOON = 0xb8cde8;
+const NIGHT_MOON_I = 2.4;
 
 // ---- moment-to-moment feel tuning (client-only; no server parity impact) ----
 const BASE_FOV = 75;
@@ -89,7 +101,7 @@ const ATTRACT_LOOP_LEN = ATTRACT_PATH.reduce((s, p) => s + p.dur, 0); // 50 s
 /** Checkpoint gates for the drive-in course: two posts + a crossbar + a
  *  hanging flag per stage, plus the parking ring at the lot spot. Unlit
  *  materials so they read at night; recolored per-frame by stage progress. */
-function buildCourseGates(): THREE.Group {
+function buildCourseGates(course: MapDef["course"]): THREE.Group {
   const root = new THREE.Group();
   const mkGate = (x: number, z: number) => {
     const g = new THREE.Group();
@@ -108,13 +120,13 @@ function buildCourseGates(): THREE.Group {
     g.add(post(z - 2.7), post(z + 2.7), bar, flag);
     return g;
   };
-  for (const cp of COURSE.STAGES) root.add(mkGate(cp.x, cp.z));
+  for (const cp of course.STAGES) root.add(mkGate(cp.x, cp.z));
   const park = new THREE.Mesh(
     new THREE.RingGeometry(2.6, 3.2, 28),
     new THREE.MeshBasicMaterial({ color: 0x9dff8f, transparent: true, opacity: 0.6, side: THREE.DoubleSide }),
   );
   park.rotation.x = -Math.PI / 2;
-  park.position.set(COURSE.PARK.x, 0.05, COURSE.PARK.z);
+  park.position.set(course.PARK.x, 0.05, course.PARK.z);
   root.add(park);
   root.visible = false;
   return root;
@@ -139,6 +151,12 @@ export class Engine {
   store: HudStore;
   net: Net;
   settings: QualitySettings;
+  /** the site currently rendered (the engine swaps it when a room opens on another).
+   *  Falls back to the default site when no World3D is attached (unit seams
+   *  drive targeting through the prototype alone). */
+  get map(): MapDef {
+    return this.world3d?.map ?? mapById(DEFAULT_MAP_ID);
+  }
 
   /** Swap quality/accessibility settings live (pause-menu toggles). */
   setSettings(s: QualitySettings): void {
@@ -227,8 +245,8 @@ export class Engine {
   private fpsN = 0;
   private bangToastCd = 0;
   /** Drive-in course gates + park ring (visible only during the "arrive"
-   *  phase; per-gate color tracks threaded progress). */
-  private courseGates = buildCourseGates();
+   *  phase; per-gate color tracks threaded progress). Rebuilt per site. */
+  private courseGates: THREE.Group = buildCourseGates(DEFAULT_MAP_COURSE);
   private remoteBufs = new Map<string, SnapBuf>();
   private vanBuf = new SnapBuf();
   private cartBuf = new SnapBuf();
@@ -244,24 +262,29 @@ export class Engine {
   private disposers: (() => void)[] = [];
   /** Dev photo mode: when set, the camera holds this pose (world -> lookAt). */
   frozenCam: { x: number; y: number; z: number; tx: number; ty: number; tz: number } | null = null;
+  // scene-wide night fill (see NIGHT_* constants); recolored per site
+  private ambient: THREE.AmbientLight;
+  private moon: THREE.DirectionalLight;
+  private hemi: THREE.HemisphereLight;
 
   constructor(canvas: HTMLCanvasElement, net: Net, store: HudStore, settings: QualitySettings) {
     this.store = store;
     this.net = net;
     this.settings = settings;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: settings.quality !== "low", powerPreference: "high-performance" });
-    this.renderer.setClearColor(0x101923);
+    this.renderer.setClearColor(mapById(DEFAULT_MAP_ID).theme.sky);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = NIGHT_EXPOSURE;
     this.camera = new THREE.PerspectiveCamera(BASE_FOV, 1, 0.08, 240);
     this.scene.fog = new THREE.FogExp2(0x101923, 0.021);
 
-    this.scene.add(new THREE.AmbientLight(0x22304a, 0.75));
-    const moon = new THREE.DirectionalLight(0xb2c9e5, 0.65);
-    moon.position.set(40, 60, -50);
-    this.scene.add(moon);
-    const hemi = new THREE.HemisphereLight(0x2a3648, 0x14161a, 0.5);
-    this.scene.add(hemi);
+    this.ambient = new THREE.AmbientLight(NIGHT_AMBIENT, NIGHT_AMBIENT_I);
+    this.scene.add(this.ambient);
+    this.moon = new THREE.DirectionalLight(NIGHT_MOON, NIGHT_MOON_I);
+    this.moon.position.set(40, 60, -50);
+    this.scene.add(this.moon);
+    this.hemi = new THREE.HemisphereLight(0x3a4a66, 0x1c1f26, 0.5);
+    this.scene.add(this.hemi);
 
     this.world3d = new World3D();
     this.world3d.setReduceFlash(settings.reduceFlash);
@@ -271,7 +294,9 @@ export class Engine {
     this.cartView = new CartView(this.world3d.textureKit, this.workwear);
     this.scene.add(this.cartView.group);
     this.scene.add(this.enemyView.group);
+    this.courseGates = buildCourseGates(this.world3d.map.course);
     this.scene.add(this.courseGates);
+    this.applySiteTheme();
 
     this.predictor = new Predictor(() => this.dynamicColliders());
     // InputManager is created lazily by the `input` getter: at the title its
@@ -326,12 +351,13 @@ export class Engine {
     // static walls + closed doors + the van hull (mirrors server
     // playerColliders — the missing van AABB made the server stop the player
     // where the client walked straight in, snapping back on every reconcile)
+    const map = this.map;
     const closed: AABB[] = [];
     const st = this.net.state;
     if (st) {
       for (const ds of st.doors.values()) {
         if (!ds.open) {
-          const def = DOORS.find((d) => d.id === ds.id);
+          const def = map.doors.find((d) => d.id === ds.id);
           if (def) closed.push(doorAabb(def));
         }
       }
@@ -346,7 +372,55 @@ export class Engine {
       const chz = cs * CART.HALF_W + cc * CART.HALF_L;
       closed.push({ x0: st.cart.x - chx, x1: st.cart.x + chx, z0: st.cart.z - chz, z1: st.cart.z + chz });
     }
-    return STATIC_COLLIDERS.concat(closed);
+    return map.staticColliders.concat(closed);
+  }
+
+  /** sky, fog and hemisphere fill follow the site (the drive-in night is a
+   *  touch greyer than the motel's blue) */
+  private applySiteTheme(): void {
+    const sky = this.map.theme.sky;
+    this.renderer.setClearColor(sky);
+    (this.scene.fog as THREE.FogExp2).color.setHex(sky);
+    this.hemi.intensity = 0.8 + this.map.theme.hemi;
+  }
+
+  /**
+   * Swap the rendered lot to another site. Called from the frame loop when
+   * the room's mapId stops matching what is on screen (a solo run's site
+   * rotation, or the host's pick in the crew room). The van, cart and crew
+   * keep their objects — only the lot is rebuilt — and every interpolation
+   * buffer is dropped so nothing glides across the new map from an old pose.
+   */
+  private swapSite(mapId: string): void {
+    const old = this.world3d.group;
+    if (!this.world3d.load(mapId)) return;
+    this.scene.remove(old);
+    this.scene.add(this.world3d.group);
+    this.scene.remove(this.courseGates);
+    this.courseGates = buildCourseGates(this.map.course);
+    this.scene.add(this.courseGates);
+    this.world3d.setReduceFlash(this.settings.reduceFlash);
+    this.world3d.setQuality(this.settings.quality);
+    this.world3d.setStorm(this.stormOn);
+    this.world3d.setGateOpen(this.net.state?.gateOpen ?? false);
+    this.applySiteTheme();
+    this.remoteBufs.clear();
+    this.remoteStride.clear();
+    this.vanBuf = new SnapBuf();
+    this.cartBuf = new SnapBuf();
+    this.enemyBuf = new SnapBuf();
+    for (const av of this.avatars.values()) {
+      this.scene.remove(av.group);
+      av.dispose();
+    }
+    this.avatars.clear();
+    for (const view of this.itemViews.values()) {
+      this.scene.remove(view.group);
+      view.dispose();
+    }
+    this.itemViews.clear();
+    for (const m of this.markers3d) this.scene.remove(m.mesh);
+    this.markers3d = [];
   }
 
   applyQuality(): void {
@@ -413,18 +487,18 @@ export class Engine {
       this.heldTarget = null;
       this.cameraSeat = 0;
       this.lastPhase = "lobby";
-      this.world3d.setGateOpen(false);
+      // the title cinematic is composed around the motel; a session that ended
+      // on another site puts the default lot back behind the sign-in panel
+      this.swapSite(DEFAULT_MAP_ID);
       this.world3d.setStorm(false);
       this.stormOn = false;
       audio.setRain(false);
-      this.remoteBufs.clear();
-      this.remoteStride.clear();
-      this.vanBuf = new SnapBuf();
-      this.cartBuf = new SnapBuf();
-      this.enemyBuf = new SnapBuf();
-      this.vanView.syncCargo(0, true, 0);
-      this.cartView.update(CART_START.x, CART_START.z, CART_START.yaw, 0);
-      for (const spot of HIDE_SPOTS) this.world3d.setHideOpen(spot.id, false);
+      const cs = this.map.cartStart;
+      const vs = this.map.vanStart;
+      this.cartView.update(cs.x, cs.z, cs.yaw, 0);
+      this.vanView.update(vs.x, vs.z, vs.yaw, 0, false, false, performance.now() / 1000);
+      this.world3d.resetHideDoors();
+      this.world3d.setGateOpen(false);
       if (this.inputInstance) {
         this.input.exitLock();
         this.inputInstance.dispose();
@@ -626,7 +700,7 @@ export class Engine {
         if (Number(e.lost) > 0) this.store.toast(`-${Math.round(Number(e.lost))} ${e.cause === "bump" ? "(cargo banged up)" : "(broke something)"}`, "warn");
         break;
       case "door": {
-        const door = DOORS.find((def) => def.id === e.id);
+        const door = this.map.doors.find((def) => def.id === e.id);
         if (door) audio.playEventAt("door", door.cx, door.cz, cam);
         break;
       }
@@ -950,9 +1024,11 @@ export class Engine {
     const fwd = { x: Math.sin(this.input.yaw), z: Math.cos(this.input.yaw) };
     const px = this.predictor.renderX();
     const pz = this.predictor.renderZ();
-    const pickupBlockers = LOS_BLOCKERS.concat(
-      DOORS.filter(d => !st.doors.get(d.id)?.open).map(doorAabb),
-    );
+    // target against the SITE THE ROOM PLAYS ON (not whatever is on screen):
+    // prompts must match the server's doors, walls and hide spots exactly
+    const map = mapById(st.mapId);
+    const closedDoors = map.doors.filter((d) => !st.doors.get(d.id)?.open).map(doorAabb);
+    const pickupBlockers = map.losBlockers.concat(closedDoors);
     let best: (TargetInfo & { score: number; pos: { x: number; z: number } }) | null = null;
     const consider = (t: TargetInfo, x: number, z: number, range: number, weight = 1, minDot = 0.55) => {
       const dx = x - px;
@@ -962,8 +1038,8 @@ export class Engine {
       // Match the server's walls-only pickup rule. Loot behind a closed
       // door must not steal that door's E prompt and produce a rejected grab.
       if (t.kind === "door") {
-        const blockers = LOS_BLOCKERS.concat(
-          DOORS.filter(d => d.id !== t.id && !st.doors.get(d.id)?.open).map(doorAabb),
+        const blockers = map.losBlockers.concat(
+          map.doors.filter((d) => d.id !== t.id && !st.doors.get(d.id)?.open).map(doorAabb),
         );
         if (!hasLineOfSight(px, pz, x, z, blockers)) return;
       } else if (!hasLineOfSight(px, pz, x, z, pickupBlockers)) return;
@@ -1010,7 +1086,7 @@ export class Engine {
 
     // junker hiding spots
     if (!me.carrying && !me.carryBody) {
-      for (const s of HIDE_SPOTS) {
+      for (const s of map.hideSpots) {
         if ([...st.players.values()].some((p) => p.hidden && Math.hypot(p.x - s.x, p.z - s.z) < 1)) continue;
         consider(
           { kind: "hide", id: s.id, label: s.kind === "trunk" ? "Fold yourself into the trunk" : "Hide in the sedan" },
@@ -1021,7 +1097,7 @@ export class Engine {
 
     // doors
     for (const ds of st.doors.values()) {
-      const def = DOORS.find((d) => d.id === ds.id);
+      const def = map.doors.find((d) => d.id === ds.id);
       if (!def) continue;
       const a = doorAabb(def);
       const cx = (a.x0 + a.x1) / 2;
@@ -1167,6 +1243,9 @@ export class Engine {
     this.store.pruneToasts();
 
     if (st) {
+      // the room plays on another site than the one on screen (solo site
+      // rotation, or the host's pick): rebuild the lot before anything reads it
+      if (st.mapId && st.mapId !== this.map.id) this.swapSite(st.mapId);
       // The engine boots before any room exists (attract mode), so the
       // patch-timestamp subscription the interpolation buffers rely on is
       // attached the first time a room appears — and re-attached if a
@@ -1193,8 +1272,10 @@ export class Engine {
       // No room yet (attract mode + the join window): the lot runs its
       // ambient life — flicker, fan, sign sway — with no storm, no players
       // and no Caretaker. The van sits at its lot spawn, engine cold.
-      this.vanView.update(VAN_START.x, VAN_START.z, VAN_START.yaw, 0, false, false, t, dt);
-      this.cartView.update(CART_START.x, CART_START.z, CART_START.yaw, 0, dt);
+      const vs = this.map.vanStart;
+      const cs = this.map.cartStart;
+      this.vanView.update(vs.x, vs.z, vs.yaw, 0, false, false, t, dt);
+      this.cartView.update(cs.x, cs.z, cs.yaw, 0, dt);
       this.enemyView.group.visible = false;
       this.courseGates.visible = false;
       this.world3d.setBlackout(false);
@@ -1458,7 +1539,7 @@ export class Engine {
     const c = st.cart;
     this.cartBuf.push(this.lastPatchAt || nowMs, c.x, c.z, c.yaw);
     const cs = this.cartBuf.sample(renderAt) ?? { x: c.x, z: c.z, yaw: c.yaw };
-    this.cartView.update(cs.x, cs.z, cs.yaw, c.speed, dt);
+    this.cartView.update(cs.x, cs.z, cs.yaw, c.speed, dt, t);
     // pull-away cue: the server eases van.pullT 0 -> 1 when a successful
     // mission starts the drive-off; the 0 crossing fires the engine-start
     // rumble once per mission (latch resets outside escape/results).
@@ -1478,13 +1559,14 @@ export class Engine {
     this.enemyBuf.push(this.lastPatchAt || nowMs, e.x, e.z, e.yaw);
     const es = this.enemyBuf.sample(renderAt) ?? { x: e.x, z: e.z, yaw: e.yaw };
     this.enemyView.update(dt, { x: es.x, z: es.z, yaw: es.yaw, ai: e.ai }, t);
-    // junker hide doors mirror who's tucked in
-    for (const s of HIDE_SPOTS) {
+    // junker hide doors mirror who's tucked in (the leaf opens to let them
+    // in, latches behind them, and opens again on the way out — world3d)
+    for (const s of this.map.hideSpots) {
       let occupied = false;
       for (const p of st.players.values()) {
         if (p.hidden && Math.hypot(p.x - s.x, p.z - s.z) < 1) occupied = true;
       }
-      this.world3d.setHideOpen(s.id, occupied);
+      this.world3d.setHideOccupied(s.id, occupied);
     }
     // gate (open for the drive-in, then shut behind the crew until quota)
     this.world3d.setGateOpen(st.gateOpen || st.phase === "arrive");
@@ -1803,7 +1885,8 @@ export class Engine {
     const on = st.phase === "arrive";
     this.courseGates.visible = on;
     if (!on) return;
-    for (let i = 0; i < COURSE.STAGES.length; i++) {
+    const stages = this.map.course.STAGES;
+    for (let i = 0; i < stages.length; i++) {
       const gate = this.courseGates.children[i] as THREE.Group;
       const state = i < st.course.stage ? "done" : i === st.course.stage ? "next" : "todo";
       const pulse = state === "next" ? 0.65 + 0.35 * Math.sin(t * 6) : 1;
@@ -1821,7 +1904,7 @@ export class Engine {
         }
       }
     }
-    const park = this.courseGates.children[COURSE.STAGES.length] as THREE.Mesh;
+    const park = this.courseGates.children[stages.length] as THREE.Mesh;
     const pm = park.material as THREE.MeshBasicMaterial;
     pm.opacity = st.course.stage >= 3 ? 0.55 + 0.4 * Math.sin(t * 5) : 0.18;
   }
@@ -1900,7 +1983,16 @@ export class Engine {
       cartSpeed: Math.abs(st.cart.speed),
       cartTaken: !!st.cart.driver || [...st.players.values()].some((p) => p.seat === SEAT.CART_PASSENGER),
       // during the drive-in the shift clock has not started — show it full
-      ...(st.phase === "arrive" ? { timer: missionSeconds([...st.modifiers]) } : {}),
+      // (a solo run's later rounds run a shorter clock)
+      ...(st.phase === "arrive" ? { timer: st.solo ? soloSeconds([...st.modifiers], st.round) : missionSeconds([...st.modifiers]) } : {}),
+      mapId: st.mapId || this.map.id,
+      mapName: mapById(st.mapId).name,
+      nextMapId: st.nextMapId,
+      nextMapName: mapById(st.nextMapId).name,
+      solo: st.solo,
+      round: st.round,
+      roundsCleared: st.roundsCleared,
+      banked: st.banked,
       courseStage: st.course.stage,
       courseAuto: st.course.autopilot,
       exitDriver: st.course.driver,

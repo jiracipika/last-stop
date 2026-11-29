@@ -2095,3 +2095,96 @@ input:focus-visible {
 .results-panel .results-table td {
   font-size: 12px;
 }
+
+/* ---------- solo run + recovery sites (v3) ---------- */
+.title-mode-note {
+  margin: -2px 0 12px;
+  color: var(--ink-dim);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* crew room: the round ladder for a solo run */
+.run-card {
+  margin: 10px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--amber);
+  background: rgba(255, 190, 85, 0.05);
+}
+.run-round {
+  color: var(--paper);
+  font-size: 12px;
+  letter-spacing: 2px;
+}
+.run-round b {
+  color: var(--amber);
+  font-size: 22px;
+  margin-left: 4px;
+}
+.run-stats {
+  display: flex;
+  gap: 18px;
+  margin-top: 4px;
+  color: var(--ink-dim);
+  font-size: 12px;
+}
+.run-stats b {
+  color: var(--money);
+}
+.run-card .hint {
+  margin: 8px 0 0;
+}
+
+/* crew room: the site the next shift is worked */
+.site-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 12px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: rgba(120, 232, 255, 0.04);
+}
+.site-label {
+  color: var(--paper);
+  font-size: 12px;
+  letter-spacing: 1.5px;
+}
+.site-name {
+  color: var(--cyan);
+  font-size: 14px;
+}
+.site-pick .btn {
+  margin-left: auto;
+}
+.site-tagline {
+  margin: 4px 0 14px;
+  line-height: 1.45;
+  min-height: 2.9em;
+}
+.briefing-run {
+  margin: 4px 0 10px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.briefing-run .quota-num {
+  color: var(--amber);
+}
+.run-summary {
+  margin-top: 4px;
+}
+.run-summary .results-summary > div:nth-child(3) b {
+  color: var(--cyan);
+}
+.shift-directive .round-tag {
+  color: var(--amber);
+  font-style: normal;
+}
+
+@media (max-width: 560px) {
+  .site-pick .btn {
+    margin-left: 0;
+  }
+}

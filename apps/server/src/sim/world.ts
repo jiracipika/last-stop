@@ -8,11 +8,10 @@ import {
   stepVehicle, VAN_CFG, CART_CFG, CART, CART_START, SEAT, SLOTS, SHOP,
   PLAYER, CARRY, NOISE, VAN, MISSION, FRAGILE_IMPACT_V, FRAGILE_DPS, WRECKED_AT, WRECKED_VALUE_FACTOR,
   ITEM_DEFS, planSpawns, planValue, quotaFor, missionSeconds, pickModifiers, stowable,
-  STATIC_COLLIDERS, LOS_BLOCKERS, DOORS, DoorDef, doorAabb, PLAYER_SPAWNS, VAN_START, FINISH_X, GATE, COURSE,
-  HIDE_SPOTS, HIDE,
+  doorAabb, MAPS, MAP_IDS, DEFAULT_MAP_ID, HIDE, soloQuotaMul, soloSpeedBonus, soloSeconds, soloSeverityCap,
   mulberry32, clamp, dist2d, hasLineOfSight, circleVsAabb,
   PlayerState, ItemState, EnemyState, VanState, CartState, CourseState, MarkerState, DoorState, RoomState,
-  ArraySchema, computeAwards, type ItemDef, type MissionAwardRow,
+  ArraySchema, computeAwards, type ItemDef, type DoorDef, type MapDef, type MissionAwardRow,
 } from "@last-stop/shared";
 import { CaretakerAI } from "./enemy.js";
 
@@ -102,6 +101,16 @@ export type Phase = "lobby" | "briefing" | "arrive" | "scavenge" | "escape" | "r
 
 export class World {
   state: RoomState;
+  /** the recovery site this world plays on (colliders, nav, loot, hide spots) */
+  map: MapDef;
+  /** site queued for the next shift; becomes `map` at startMission */
+  nextMapId: string;
+  /** SOLO RUN: one player chaining rounds (see SOLO in shared/mission.ts) */
+  soloRun = false;
+  /** 1-based solo round; 0 in a co-op room */
+  round = 0;
+  roundsCleared = 0;
+  banked = 0;
   phase: Phase = "lobby";
   t = 0;
   seed = 0;
@@ -118,7 +127,7 @@ export class World {
   players = new Map<string, RPlayer>();
   items = new Map<string, RItem>();
   doors = new Map<string, RDoor>();
-  van: { x: number; z: number; yaw: number; speed: number } = { ...VAN_START, speed: 0 };
+  van: { x: number; z: number; yaw: number; speed: number } = { x: 0, z: 0, yaw: 0, speed: 0 };
   vanDoorsOpen = false;
   vanLightsOn = false;
   vanStrapped = false;
@@ -169,7 +178,10 @@ export class World {
   /** test knob: also drop a toolbox on the asphalt beside spawn (e2e stow probe) */
   testItemAt = false;
 
-  constructor() {
+  /** @param mapId site to open on (any key of MAPS; unknown ids fall back to the motel) */
+  constructor(mapId: string = DEFAULT_MAP_ID) {
+    this.map = mapId in MAPS ? MAPS[mapId]! : MAPS[DEFAULT_MAP_ID]!;
+    this.nextMapId = this.map.id;
     this.state = new RoomState();
     this.state.markers = new ArraySchema<MarkerState>() as never;
     this.state.modifiers = new ArraySchema<string>() as never;
@@ -179,14 +191,32 @@ export class World {
     this.state.course = new CourseState();
     this.state.enemy = new EnemyState();
     this.enemy = new CaretakerAI(this);
-    for (const d of DOORS) {
+    this.buildDoors();
+    this.resetVan();
+    this.cart = { x: this.map.cartStart.x, z: this.map.cartStart.z, yaw: this.map.cartStart.yaw, speed: 0 };
+  }
+
+  /** (Re)build the door table + its schema from the active site. */
+  private buildDoors(): void {
+    this.doors.clear();
+    this.state.doors.clear();
+    for (const d of this.map.doors) {
       this.doors.set(d.id, { def: d, open: d.startOpen });
       const ds = new DoorState();
       ds.id = d.id;
       ds.open = d.startOpen;
       this.state.doors.set(d.id, ds);
     }
-    this.resetVan();
+  }
+
+  /** Caretaker speed bonus from the solo round ladder (0 in co-op). */
+  get roundSpeedBonus(): number {
+    return this.soloRun ? soloSpeedBonus(this.round) : 0;
+  }
+
+  /** Shift length for the active mode: the solo ladder shaves later rounds. */
+  shiftSeconds(): number {
+    return this.soloRun ? soloSeconds(this.modifiers, this.round) : missionSeconds(this.modifiers);
   }
 
   // ---------------------------------------------------------------- helpers
@@ -219,32 +249,33 @@ export class World {
   playerColliders(): AABB[] {
     const closed: AABB[] = [];
     for (const d of this.doors.values()) if (!d.open) closed.push(doorAabb(d.def));
-    return STATIC_COLLIDERS.concat(closed, [this.vanAabb(), this.cartAabb()]);
+    return this.map.staticColliders.concat(closed, [this.vanAabb(), this.cartAabb()]);
   }
 
   hasLineOfSight(x0: number, z0: number, x1: number, z1: number): boolean {
     const closed: AABB[] = [];
     for (const d of this.doors.values()) if (!d.open) closed.push(doorAabb(d.def));
-    return hasLineOfSight(x0, z0, x1, z1, LOS_BLOCKERS.concat(closed, [this.vanAabb()]));
+    return hasLineOfSight(x0, z0, x1, z1, this.map.losBlockers.concat(closed, [this.vanAabb()]));
   }
 
   /** LOS ignoring the van — used for grab reachability at the loading zone. */
   losWallsOnly(x0: number, z0: number, x1: number, z1: number, ignoredDoor = ""): boolean {
     const closed: AABB[] = [];
     for (const [id, d] of this.doors) if (!d.open && id !== ignoredDoor) closed.push(doorAabb(d.def));
-    return hasLineOfSight(x0, z0, x1, z1, LOS_BLOCKERS.concat(closed));
+    return hasLineOfSight(x0, z0, x1, z1, this.map.losBlockers.concat(closed));
   }
 
   gateCollider(): AABB | null {
     // the drive-in pulls through the gate before the shift locks it behind
     // the crew — it swings open for the arrival and again once quota is met
     if (this.gateOpen || this.phase === "results" || this.phase === "arrive") return null;
-    return { x0: GATE.x - 0.2, x1: GATE.x + 0.2, z0: GATE.z0, z1: GATE.z1 };
+    const g = this.map.gate;
+    return { x0: g.x - 0.2, x1: g.x + 0.2, z0: g.z0, z1: g.z1 };
   }
 
   vanColliders(): AABB[] {
     const g = this.gateCollider();
-    const base = g ? STATIC_COLLIDERS.concat([g]) : STATIC_COLLIDERS;
+    const base = g ? this.map.staticColliders.concat([g]) : this.map.staticColliders;
     // the parked cart is a bump hazard for the van too
     return base.concat([this.cartAabb()]);
   }
@@ -252,7 +283,7 @@ export class World {
   /** Colliders the cart drives against: the static lot + gate + the van hull. */
   cartColliders(): AABB[] {
     const g = this.gateCollider();
-    const base = g ? STATIC_COLLIDERS.concat([g]) : STATIC_COLLIDERS;
+    const base = g ? this.map.staticColliders.concat([g]) : this.map.staticColliders;
     return base.concat([this.vanAabb()]);
   }
 
@@ -330,7 +361,8 @@ export class World {
   }
 
   placeAtSpawn(p: RPlayer): void {
-    const s = PLAYER_SPAWNS[p.spawn % PLAYER_SPAWNS.length]!;
+    const spawns = this.map.playerSpawns;
+    const s = spawns[p.spawn % spawns.length]!;
     p.body.x = s.x;
     p.body.z = s.z;
     p.body.y = 0;
@@ -360,13 +392,18 @@ export class World {
 
   // ---------------------------------------------------------------- mission
   startMission(): void {
+    // the host's site pick (or the solo ladder's rotation) takes effect here
+    this.applyNextMap();
+    if (this.soloRun && this.round === 0) this.round = 1;
     const count = Math.max(1, this.players.size);
     this.soloMode = count === 1;
     this.seed = randomInt(0, 0xffffffff);
     const rng = mulberry32(this.seed);
     this.rng = rng;
-    this.modifiers = this.modifiersOverride ?? pickModifiers(rng);
-    const plan = planSpawns(rng, count);
+    this.modifiers = this.modifiersOverride ?? (
+      this.soloRun ? pickModifiers(rng, soloSeverityCap(this.round)) : pickModifiers(rng)
+    );
+    const plan = planSpawns(rng, count, this.map.lootSpawns, this.map.partSpawns);
 
     let i = 0;
     for (const p of this.players.values()) {
@@ -424,11 +461,12 @@ export class World {
     }
 
     this.resetVan();
-    this.cart = { x: CART_START.x, z: CART_START.z, yaw: CART_START.yaw, speed: 0 };
+    this.cart = { x: this.map.cartStart.x, z: this.map.cartStart.z, yaw: this.map.cartStart.yaw, speed: 0 };
     this.cartDriver = "";
     this.vanCargo = [];
     (this.state.van.cargo as unknown as string[]).length = 0;
-    this.quota = this.testQuota >= 0 ? this.testQuota : quotaFor(planValue(plan.items), count, this.modifiers);
+    const baseQuota = this.testQuota >= 0 ? this.testQuota : quotaFor(planValue(plan.items), count, this.modifiers);
+    this.quota = this.soloRun ? Math.round(baseQuota * soloQuotaMul(this.round)) : baseQuota;
     this.lootTotal = planValue(plan.items);
     this.salvage = 0;
     this.cargoDamage = 0;
@@ -453,12 +491,13 @@ export class World {
 
     this.phase = "briefing";
     this.briefUntil = this.t + 5;
-    this.endsAt = this.t + 5 + (this.testSeconds > 0 ? this.testSeconds : missionSeconds(this.modifiers));
+    this.endsAt = this.t + 5 + (this.testSeconds > 0 ? this.testSeconds : this.shiftSeconds());
 
     if (this.arriveEnabled && !this.testAtEscape) {
       // the van waits on the old road west of the gate, doors shut; the crew
       // is already aboard — ONE RANDOM member takes the wheel and drives in
-      this.van = { x: COURSE.START.x, z: COURSE.START.z, yaw: COURSE.START.yaw, speed: 0 };
+      const start = this.map.course.START;
+      this.van = { x: start.x, z: start.z, yaw: start.yaw, speed: 0 };
       const crew = [...this.players.values()];
       for (let c = crew.length - 1; c > 0; c--) {
         const j = Math.floor(rng() * (c + 1));
@@ -497,7 +536,8 @@ export class World {
   }
 
   resetVan(): void {
-    this.van = { x: VAN_START.x, z: VAN_START.z, yaw: VAN_START.yaw, speed: 0 };
+    const start = this.map.vanStart;
+    this.van = { x: start.x, z: start.z, yaw: start.yaw, speed: 0 };
     this.vanDoorsOpen = false;
     this.vanLightsOn = false;
     this.vanStrapped = false;
@@ -1224,7 +1264,7 @@ export class World {
     if (this.phase !== "scavenge" && this.phase !== "escape") return false;
     if (p.downed || p.dead || p.seat > 0 || p.hidden) return false;
     if (p.carrying || p.carryBody) return false; // hands full — stow the cargo first
-    const s = HIDE_SPOTS.find((h) => h.id === spotId);
+    const s = this.map.hideSpots.find((h) => h.id === spotId);
     if (!s) return false;
     if (dist2d(p.body.x, p.body.z, s.standX, s.standZ) > HIDE.STAND_RANGE) return false;
     if ([...this.players.values()].some((other) => other.hidden && other.hideSpot === spotId)) return false;
@@ -1242,7 +1282,7 @@ export class World {
 
   exitHide(p: RPlayer, dragged = false): void {
     if (!p.hidden) return;
-    const s = HIDE_SPOTS.find((h) => h.id === p.hideSpot);
+    const s = this.map.hideSpots.find((h) => h.id === p.hideSpot);
     p.hidden = false;
     p.hideSpot = "";
     if (s) {
@@ -1393,7 +1433,7 @@ export class World {
         if (Math.hypot(p.input.mx, p.input.mz) > 0.4 || p.input.jump) {
           this.exitHide(p);
         } else {
-          const s = HIDE_SPOTS.find((h) => h.id === p.hideSpot);
+          const s = this.map.hideSpots.find((h) => h.id === p.hideSpot);
           if (s) {
             p.body.x = s.x;
             p.body.z = s.z;
@@ -1536,6 +1576,7 @@ export class World {
   /** Drive-in tick: driver promotion on disconnect, stall failsafe -> server
    *  autopilot, ordered checkpoint gating, then the park -> scavenge flip. */
   private stepArrive(dt: number): void {
+    const course = this.map.course;
     // driver gone (left or dropped): the next connected rider inherits the
     // wheel — and with it, the exit-driver designation on completion
     const driver = this.vanDriver ? this.players.get(this.vanDriver) : undefined;
@@ -1553,20 +1594,20 @@ export class World {
 
     // AFK/stuck failsafe: no checkpoint progress for STALL_S -> autopilot
     this.courseStall += dt;
-    if (!this.courseAuto && this.courseStall > COURSE.STALL_S) {
+    if (!this.courseAuto && this.courseStall > course.STALL_S) {
       this.courseAuto = true;
       this.say("Nobody driving — the van's bringing itself in. Hang on.");
       this.emit({ t: "courseAuto" });
     }
 
     if (this.courseStage < 3) {
-      const cp = COURSE.STAGES[this.courseStage]!;
+      const cp = course.STAGES[this.courseStage]!;
       if (dist2d(this.van.x, this.van.z, cp.x, cp.z) < cp.r) {
         this.courseStage += 1;
         this.courseStall = 0;
         this.emit({ t: "course", stage: this.courseStage });
       }
-    } else if (dist2d(this.van.x, this.van.z, COURSE.PARK.x, COURSE.PARK.z) < COURSE.PARK.r) {
+    } else if (dist2d(this.van.x, this.van.z, course.PARK.x, course.PARK.z) < course.PARK.r) {
       this.completeArrival();
     }
   }
@@ -1579,7 +1620,7 @@ export class World {
     // the shift clock starts NOW: re-base endsAt so the drive-in never eats
     // mission time, and briefUntil stays the "scavenge started" timestamp
     this.briefUntil = this.t;
-    this.endsAt = this.t + (this.testSeconds > 0 ? this.testSeconds : missionSeconds(this.modifiers));
+    this.endsAt = this.t + (this.testSeconds > 0 ? this.testSeconds : this.shiftSeconds());
     this.setPhase("scavenge");
     this.emit({ t: "arrived", driver: this.exitDriver });
     this.say("Parked — and the distributor cap just gave out. Find a replacement.");
@@ -1623,7 +1664,8 @@ export class World {
       // stepVehicle's steer ADDS to yaw (v.yaw += steer * ...), so a positive
       // heading error wants positive steer — the opposite sign of the player
       // mapping (steer = -mx) above.
-      const tgt = this.courseStage < 3 ? COURSE.STAGES[this.courseStage]! : COURSE.PARK;
+      const course = this.map.course;
+      const tgt = this.courseStage < 3 ? course.STAGES[this.courseStage]! : course.PARK;
       const want = Math.atan2(tgt.x - this.van.x, tgt.z - this.van.z);
       const dyaw = Math.atan2(Math.sin(want - this.van.yaw), Math.cos(want - this.van.yaw));
       steer = clamp(dyaw * 1.8, -1, 1);
@@ -1695,7 +1737,7 @@ export class World {
       }
     }
 
-    if (this.phase === "escape" && this.van.x < FINISH_X && !this.exitDriverBlock()) {
+    if (this.phase === "escape" && this.van.x < this.map.finishX && !this.exitDriverBlock()) {
       this.finish("escaped");
     }
   }
@@ -1779,7 +1821,7 @@ export class World {
   }
 
   private stepMission(): void {
-    const elapsed = this.t - (this.endsAt - missionSeconds(this.modifiers));
+    const elapsed = this.t - (this.endsAt - this.shiftSeconds());
     const want = elapsed > MISSION.ESCALATE_AT_S[1]! ? 3 : elapsed > MISSION.ESCALATE_AT_S[0]! ? 2 : 1;
     if (want > this.escalation) {
       this.escalation = want;
@@ -1828,13 +1870,25 @@ export class World {
    *  awards and the results event. */
   private finalize(outcome: "escaped" | "timeout" | "wipe"): void {
     // gas-station stop restocks for the next shift: budget back to full and
-    // consumables cleared (the coffee wore off; the torchlight goes back on
-    // the rack). Players who never left the lot keep their change — it resets
-    // here, not at startMission, so lobby purchases survive into the shift.
+    // the coffee worn off. Players who never left the lot keep their change —
+    // it resets here, not at startMission, so lobby purchases survive into
+    // the shift. In a solo run the torchlight is yours for the whole run
+    // (later rounds chain straight past the gas stop).
+    const cleared = outcome === "escaped";
+    const playedRound = this.round;
     for (const p of this.players.values()) {
       p.budget = SHOP.BUDGET;
-      p.hasFlashlight = false;
       p.caffeinated = false;
+      if (!this.soloRun) p.hasFlashlight = false;
+    }
+    // solo ladder: a cleared round banks its salvage, steps up the round and
+    // deals the other site for the next one
+    if (this.soloRun && cleared) {
+      this.roundsCleared += 1;
+      this.banked += Math.round(this.salvage);
+      this.round += 1;
+      const idx = MAP_IDS.indexOf(this.map.id as (typeof MAP_IDS)[number]);
+      this.nextMapId = MAP_IDS[(idx + 1) % MAP_IDS.length]!;
     }
     if (outcome === "escaped") {
       for (const p of this.players.values()) {
@@ -1882,6 +1936,11 @@ export class World {
       // timestamp that stays correct when testSeconds shortens endsAt) to the
       // outcome moment. Timeout lands at ~the full shift, escape is shorter.
       shiftSeconds: Math.max(0, Math.round(this.t - this.briefUntil)),
+      mapId: this.map.id,
+      mapName: this.map.name,
+      solo: this.soloRun
+        ? { round: playedRound, roundsCleared: this.roundsCleared, banked: Math.round(this.banked), runOver: !cleared }
+        : undefined,
       awards: computeAwards(rows),
       rows,
     };
@@ -1892,6 +1951,13 @@ export class World {
   /** Every shift gets a supply stop before ready-up and the next drive-in. */
   returnToLobby(): void {
     if (this.phase !== "results") return;
+    // a solo run that ended (wipe / timeout) starts over from round 1; a
+    // cleared round keeps its ladder when the player swings by the gas stop
+    if (this.soloRun && this.state.outcome !== "escaped") {
+      this.round = 0;
+      this.roundsCleared = 0;
+      this.banked = 0;
+    }
     for (const p of this.players.values()) {
       p.ready = false;
       Object.assign(p.input, { mx: 0, mz: 0, jump: false, sprint: false, interact: false });
@@ -1900,7 +1966,41 @@ export class World {
     this.state.outcome = "";
     this.state.resultsJson = "";
     this.setPhase("lobby");
+    // the crew room previews the site the next shift will be worked (a solo
+    // run's rotation, or the host's earlier pick) instead of the one just left
+    this.applyNextMap();
+    for (const p of this.players.values()) this.placeAtSpawn(p);
     this.syncAll();
+  }
+
+  /** Solo run: a cleared round rolls straight into the next one (the ladder
+   *  and the site rotation were already stepped in finalize). */
+  nextRound(): boolean {
+    if (this.phase !== "results" || !this.soloRun || this.state.outcome !== "escaped") return false;
+    this.startMission();
+    return true;
+  }
+
+  /** Host picks the site for the next shift. Lobby only; the lot behind the
+   *  crew room swaps over at once so everyone sees where they are headed. */
+  setNextMap(id: string): boolean {
+    if (this.phase !== "lobby" || !(id in MAPS)) return false;
+    this.nextMapId = id;
+    this.applyNextMap();
+    for (const p of this.players.values()) this.placeAtSpawn(p);
+    this.syncAll();
+    return true;
+  }
+
+  /** Swap the active site to the queued pick (doors, van, cart, spawns). */
+  private applyNextMap(): void {
+    const next = MAPS[this.nextMapId] ?? MAPS[DEFAULT_MAP_ID]!;
+    if (next === this.map) return;
+    this.map = next;
+    this.buildDoors();
+    this.resetVan();
+    this.cart = { x: next.cartStart.x, z: next.cartStart.z, yaw: next.cartStart.yaw, speed: 0 };
+    this.cartDriver = "";
   }
 
   // ---------------------------------------------------------------- sync
@@ -1967,6 +2067,12 @@ export class World {
     st.lootTotal = this.lootTotal;
     st.salvage = Math.round(this.salvage);
     st.escalation = this.escalation;
+    st.mapId = this.map.id;
+    st.nextMapId = this.nextMapId;
+    st.solo = this.soloRun;
+    st.round = this.round;
+    st.roundsCleared = this.roundsCleared;
+    st.banked = Math.round(this.banked);
 
     for (const p of this.players.values()) this.syncPlayerSchema(p);
 

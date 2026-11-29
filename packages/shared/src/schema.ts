@@ -173,6 +173,13 @@ export const RoomState = schema(
     modifiers: t.array("string"),
     outcome: t.string(), // "", "escaped", "timeout", "wipe"
     resultsJson: t.string(),
+    // site + solo-run bookkeeping
+    mapId: t.string(), // site the current/last shift is played on
+    nextMapId: t.string(), // site the host picked for the next shift (lobby)
+    solo: t.boolean(), // this room is a solo run (rounds, no crew)
+    round: t.uint8(), // current solo round (1-based; 0 = co-op room)
+    roundsCleared: t.uint8(), // rounds cleared so far in the run
+    banked: t.float64(), // salvage banked across the run
     players: t.map(PlayerState),
     items: t.map(ItemState),
     doors: t.map(DoorState),

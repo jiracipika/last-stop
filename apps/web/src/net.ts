@@ -72,13 +72,15 @@ export class Net {
     return code;
   }
 
-  async createRoom(nick: string, color: number, hat = 0): Promise<string> {
+  /** Create a crew room. `opts.solo` opens a sealed solo-run room (one seat,
+   *  rounds); `opts.map` picks the recovery site to open on. */
+  async createRoom(nick: string, color: number, hat = 0, opts: { solo?: boolean; map?: string } = {}): Promise<string> {
     this.setStatus("connecting");
     // retry with a fresh code on a collision
     for (let attempt = 0; attempt < 3; attempt++) {
       const code = Net.code();
       try {
-        this.room = (await this.client.create("game", { nick, color, hat, code }, RoomState)) as unknown as Room<RoomState>;
+        this.room = (await this.client.create("game", { nick, color, hat, code, ...opts }, RoomState)) as unknown as Room<RoomState>;
         this.afterConnect();
         return code;
       } catch (e) {

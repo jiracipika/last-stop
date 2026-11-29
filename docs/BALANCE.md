@@ -96,6 +96,32 @@ stricter reading of the acceptance line:
 | LIGHT SLEEPER + CURSED BELLS + STORM CELL | 0.853 | 1.610 |
 | LIGHT SLEEPER + RAISED TARGETS + STORM CELL | 0.853 | 1.610 |
 
+## Solo run ladder (SOLO, 2026-11-28)
+
+The sweep below scores a single co-op shift. A **solo run** chains shifts into rounds, and the
+ladder that raises each round is deliberately simple and fully pinned (`SOLO` in
+`packages/shared/src/mission.ts`; round 1 = the plain solo shift):
+
+| Round | Quota × | Clock | Caretaker speed | Severity cap on the modifier deal |
+|---|---|---|---|---|
+| 1 | 1.00 | 12:00 | +0% | 1.90 |
+| 2 | 1.10 | 11:40 | +4% | 1.96 |
+| 3 | 1.20 | 11:20 | +8% | 2.02 |
+| 5 | 1.40 | 10:40 | +16% | 2.14 |
+| 6+ | 1.50 → 1.60 (cap at round 7) | 10:20 → floor | +20% (cap) | 2.20 → 2.60 (cap at round 13) |
+
+- **Quota** multiplies the dealt quota (after RAISED TARGETS), so the solo quota factor 0.44
+  becomes 0.48 by round 2 and 0.70 at the cap.
+- **Clock** subtracts 20 s per round cleared from the modifier-adjusted shift (720 / 630 s),
+  never below 480 s.
+- **Caretaker speed** raises the whole ceiling: every state's speed and its 1.3 escalation cap
+  are multiplied by (1 + bonus), so AMPED UP + escalation 3 + round 7 tops out at 1.56×.
+- **Severity cap** loosens by 0.06 per round; the draw itself is unchanged.
+- **Sites rotate** every round; a wipe or a timeout ends the run. Banked salvage is the score.
+
+These are design choices, not sweep output: no bot has been run up the ladder. The first
+tuning lever if round 5+ feels flat is `SOLO.SPEED_STEP`.
+
 ## Severity cap (SEVERITY_CAP = 1.900)
 
 `pickModifiers` (`packages/shared/src/mission.ts`) no longer deals the harshest stacks at full

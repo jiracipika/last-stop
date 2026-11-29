@@ -73,6 +73,16 @@ export interface HudState {
   caption: { text: string; at: number } | null;
   /** floating "+$X" labels (screen-space px, projected by the engine) */
   floaters: { id: number; text: string; x: number; y: number }[];
+  /** recovery site on screen + the one queued for the next shift */
+  mapId: string;
+  mapName: string;
+  nextMapId: string;
+  nextMapName: string;
+  /** solo run: this room is one player chaining rounds (0 = co-op room) */
+  solo: boolean;
+  round: number;
+  roundsCleared: number;
+  banked: number;
 }
 
 export const initialHud: HudState = {
@@ -132,6 +142,14 @@ export const initialHud: HudState = {
   roomCode: "",
   caption: null,
   floaters: [],
+  mapId: "motel",
+  mapName: "Pale Lantern Motel",
+  nextMapId: "motel",
+  nextMapName: "Pale Lantern Motel",
+  solo: false,
+  round: 0,
+  roundsCleared: 0,
+  banked: 0,
 };
 
 export class HudStore {

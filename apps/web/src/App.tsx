@@ -6,12 +6,12 @@ import { Net, serverUrlFromEnv } from "./net.js";
 import { HudStore, initialHud } from "./game/store.js";
 import { Engine } from "./game/engine.js";
 import { audio } from "./game/audio.js";
-import { TitleScreen } from "./ui/Title.js";
+import { TitleScreen, type EnterMode } from "./ui/Title.js";
 import { LobbyOverlay } from "./ui/Lobby.js";
 import { Hud } from "./ui/Hud.js";
 import { ResultsOverlay } from "./ui/Results.js";
 import { PauseOverlay } from "./ui/Pause.js";
-import { COLORS } from "@last-stop/shared";
+import { COLORS, mapById } from "@last-stop/shared";
 import { setPaletteMode } from "./game/palette.js";
 
 export interface Prefs {
@@ -26,6 +26,14 @@ export interface Prefs {
   captions: boolean;
   reduceFlash: boolean;
   colorblind: boolean;
+}
+
+/** Extra room-create options (site pick + the test server's knobs). */
+export interface RoomCreateOptions {
+  map?: string;
+  testAt?: string;
+  testSeconds?: number;
+  testRound?: number;
 }
 
 const DEFAULT_PREFS: Prefs = {
@@ -174,16 +182,19 @@ export function App(): React.ReactElement {
   }, [net, paused]);
 
   const enterRoom = useCallback(
-    async (mode: "create" | "join", code: string) => {
+    async (mode: EnterMode, code: string, extra: RoomCreateOptions = {}) => {
       audio.unlock();
       const engine = engineRef.current;
       engine?.setAttract(false); // hand the camera over; input listeners attach
       engine?.stop(); // attract rendering halts the moment a join starts
       try {
-        if (mode === "create") {
-          const roomCode = await net.createRoom(prefs.nick || "Rookie", prefs.color, prefs.hat);
+        if (mode === "create" || mode === "solo") {
+          const roomCode = await net.createRoom(prefs.nick || "Rookie", prefs.color, prefs.hat, { solo: mode === "solo", ...extra });
           store.set({ roomCode });
-          store.toast(`Room ${roomCode} created — share the code`, "good");
+          store.toast(
+            mode === "solo" ? "Solo run — clock in from the crew room" : `Room ${roomCode} created — share the code`,
+            "good",
+          );
         } else {
           await net.joinRoom(code, prefs.nick || "Rookie", prefs.color, prefs.hat);
           store.set({ roomCode: code.toUpperCase() });
@@ -214,7 +225,12 @@ export function App(): React.ReactElement {
   const mobile = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches && innerWidth < 1024;
 
   // Debug/test hook (dev builds only): lets Playwright reach the live Net and
-  // Engine instances without exposing anything in production bundles.
+  // Engine instances without exposing anything in production bundles. `enter`
+  // goes through the same join path as the title buttons, with the test
+  // server's create knobs (testAt / testSeconds / map) — they are ignored by
+  // any room whose server is not in LS_TEST_MODE.
+  const enterRef = useRef(enterRoom);
+  enterRef.current = enterRoom;
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     Object.assign(window, {
@@ -222,6 +238,7 @@ export function App(): React.ReactElement {
         net,
         engine: () => engineRef.current,
         store,
+        enter: (mode: EnterMode, extra: RoomCreateOptions = {}) => enterRef.current(mode, "", extra),
       },
     });
   }, [net, store]);
@@ -289,6 +306,9 @@ export function App(): React.ReactElement {
 // shift report, printed over the live lot. Root keeps className "briefing" —
 // e2e phaseOf() keys the briefing phase off it.
 function Briefing({ hud }: { hud: typeof initialHud }): React.ReactElement {
+  // the briefing's "what to do when it goes wrong" lines come from the site
+  // (each one names its own hiding spots)
+  const site = mapById(hud.mapId);
   return (
     <div className="briefing">
       <div className="briefing-sheet">
@@ -296,8 +316,18 @@ function Briefing({ hud }: { hud: typeof initialHud }): React.ReactElement {
           <span className="report-brand">DUSTPAN RECOVERY CO.</span>
           <span className="report-motto">WE TOW REGRETS</span>
         </div>
-        <h1>PALE LANTERN MOTEL — SHIFT BRIEFING</h1>
-        <div className="briefing-meta">FORM 2AM-A · ROOM {hud.roomCode || "-----"} · READ ONCE, THEN BURN</div>
+        <h1>{(hud.mapName || site.name).toUpperCase()} — SHIFT BRIEFING</h1>
+        <div className="briefing-meta">
+          FORM 2AM-A · ROOM {hud.roomCode || "-----"} · READ ONCE, THEN BURN
+          {hud.solo && hud.round > 0 && <> · SOLO RUN · ROUND {hud.round}</>}
+        </div>
+        {hud.solo && hud.round > 0 && (
+          <p className="briefing-run">
+            Round <b className="quota-num">{hud.round}</b> of the run · {hud.roundsCleared} cleared ·{" "}
+            <b className="quota-num">${hud.banked}</b> banked{hud.roundsCleared > 0 ? " so far" : ""}.
+            {hud.round > 1 ? " Quota up, clock shorter, the Caretaker quicker." : ""}
+          </p>
+        )}
         <div className="report-sec">TONIGHT’S SITE CONDITIONS</div>
         {hud.modifiers.length > 0 ? (
           <ul>
@@ -326,8 +356,9 @@ function Briefing({ hud }: { hud: typeof initialHud }): React.ReactElement {
           </p>
         )}
         <div className="report-sec">IF THE NIGHT GOES WRONG</div>
-        <p className="briefing-hide">The junkers out front and the passage dumpster open if you need to disappear. (E)</p>
-        <p className="briefing-hide">The van will not leave without the exit driver — downed, stabilize them; gone, carry the body home. (E)</p>
+        {site.briefHints.map((line) => (
+          <p key={line} className="briefing-hide">{line}</p>
+        ))}
       </div>
     </div>
   );

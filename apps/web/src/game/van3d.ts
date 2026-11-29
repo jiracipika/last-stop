@@ -19,6 +19,9 @@ export class VanView {
   private cabLight: THREE.PointLight;
   private pools: THREE.Mesh[] = [];
   private wheels: THREE.Mesh[] = [];
+  private steers: THREE.Group[] = [];
+  private steer = 0;
+  private lastYaw = 0;
   private cargoGroup = new THREE.Group();
 
   constructor(tex: Tex) {
@@ -132,29 +135,40 @@ export class VanView {
     const liveryTex = tex.decal(512, (ctx, sz) => {
       ctx.clearRect(0, 0, sz, sz);
       ctx.fillStyle = "#d8d2c0";
-      ctx.font = "bold 54px monospace";
+      ctx.font = `bold ${sz * 0.17}px monospace`;
       ctx.textAlign = "center";
-      ctx.fillText("DUSTPAN", sz / 2, sz * 0.4);
-      ctx.fillText("RECOVERY", sz / 2, sz * 0.56);
-      ctx.font = "bold 26px monospace";
+      ctx.fillText("DUSTPAN", sz / 2, sz * 0.3);
+      ctx.fillText("RECOVERY", sz / 2, sz * 0.47);
+      ctx.font = `bold ${sz * 0.06}px monospace`;
       ctx.fillStyle = PAL.tungsten;
-      ctx.fillText("WE TOW REGRETS", sz / 2, sz * 0.74);
+      ctx.fillText("WE TOW REGRETS", sz / 2, sz * 0.6);
     });
     const liveryMat = new THREE.MeshBasicMaterial({ map: liveryTex, transparent: true });
     for (const side of [1, -1]) {
-      const decal = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), liveryMat);
-      decal.position.set(side * 1.06, 1.15, -0.7);
+      // the lettering fills the cargo flank (y 0.75..2.1), clear of the teal band
+      const decal = new THREE.Mesh(new THREE.PlaneGeometry(3.3, 3.3), liveryMat);
+      decal.position.set(side * 1.06, 1.05, -0.7);
       decal.rotation.y = side * Math.PI / 2;
       this.group.add(decal);
     }
 
     // wheels
+    // wheels: the front pair hangs off steer pivots and visibly points into
+    // the turn (the view mirrors the server's own yaw rate)
     for (const [wx, wz] of [[-1.0, 1.55], [1.0, 1.55], [-1.0, -1.45], [1.0, -1.45]] as [number, number][]) {
       const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.3, 10), dark);
       wheel.rotation.z = Math.PI / 2;
-      wheel.position.set(wx, 0.42, wz);
-      this.group.add(wheel);
       this.wheels.push(wheel);
+      if (wz > 0) {
+        const pivot = new THREE.Group();
+        pivot.position.set(wx, 0.42, wz);
+        pivot.add(wheel);
+        this.group.add(pivot);
+        this.steers.push(pivot);
+      } else {
+        wheel.position.set(wx, 0.42, wz);
+        this.group.add(wheel);
+      }
     }
 
     // rear doors (hinged at the sides)
@@ -267,6 +281,14 @@ export class VanView {
   update(x: number, z: number, yaw: number, speed: number, doorsOpen: boolean, lightsOn: boolean, t: number, dt = 1 / 60, seated = false): void {
     this.group.position.set(x, 0, z);
     this.group.rotation.y = yaw;
+    // front wheels steer with the van's yaw rate (mirrors server physics)
+    let dYaw = yaw - this.lastYaw;
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    this.lastYaw = yaw;
+    const wantSteer = dt > 1e-4 ? Math.max(-0.5, Math.min(0.5, (dYaw / dt) * 0.5 * Math.sign(speed || 1))) : this.steer;
+    this.steer += (wantSteer - this.steer) * Math.min(1, 10 * dt);
+    for (const p of this.steers) p.rotation.y = this.steer;
     const doorTarget = doorsOpen ? VAN.REAR_SWING : 0;
     const ease = 1 - Math.exp(-10 * dt);
     this.doorL.rotation.y += (doorTarget - this.doorL.rotation.y) * ease;

@@ -1,8 +1,11 @@
-// Title screen: neon sign vibes, nickname + color + headgear, create/join.
+// Title screen: neon sign vibes, nickname + color + headgear, create/join,
+// and the solo run.
 import React, { useEffect, useRef, useState } from "react";
 import { CrewOptions } from "./CrewOptions.js";
 import { matchmakingMessage } from "../net.js";
 import type { Prefs } from "../App.js";
+
+export type EnterMode = "create" | "join" | "solo";
 
 // Invite links land here as /?code=CODE (legacy links used ?room=). Sanitize
 // hard: uppercase, keep A-Z0-9 only, cap at 5 (the room-code format).
@@ -19,10 +22,10 @@ export function TitleScreen({
 }: {
   prefs: Prefs;
   savePrefs: (p: Prefs) => void;
-  onEnter: (mode: "create" | "join", code: string) => Promise<void>;
+  onEnter: (mode: EnterMode, code: string) => Promise<void>;
 }): React.ReactElement {
   const [code, setCode] = useState(inviteCodeFromUrl);
-  const [busy, setBusy] = useState<"create" | "join" | null>(null);
+  const [busy, setBusy] = useState<EnterMode | null>(null);
   const [error, setError] = useState("");
   const joinInputRef = useRef<HTMLInputElement | null>(null);
   const prefilled = code !== "";
@@ -35,7 +38,7 @@ export function TitleScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const go = async (mode: "create" | "join") => {
+  const go = async (mode: EnterMode) => {
     if (busy) return;
     if (mode === "join" && !/^[A-Z0-9]{5}$/.test(code)) return;
     setError("");
@@ -43,7 +46,7 @@ export function TitleScreen({
     try {
       await onEnter(mode, code);
     } catch (error) {
-      setError(matchmakingMessage(error, mode));
+      setError(matchmakingMessage(error, mode === "join" ? "join" : "create"));
     } finally {
       setBusy(null);
     }
@@ -55,8 +58,8 @@ export function TitleScreen({
       <div className="title-panel">
         <h1 className="game-title">LAST<span>STOP</span></h1>
         <p className="tagline">
-          Your recovery van is stranded at the Pale Lantern Motel. Haul enough salvage, fix the van,
-          and get the crew out before the Caretaker catches you.
+          Your recovery van is stranded on the night shift. Haul enough salvage, fix the van, and get
+          out before the Caretaker catches you.
         </p>
         <div className="form-head">Night shift sign-in</div>
 
@@ -74,7 +77,14 @@ export function TitleScreen({
           onChange={(color, hat) => savePrefs({ ...prefs, color, hat })} />
 
         <div className="title-actions">
-          <button className="btn primary" disabled={busy !== null} onClick={() => void go("create")}>
+          <button className="btn primary" disabled={busy !== null} onClick={() => void go("solo")}>
+            {busy === "solo" ? "Connecting…" : "Solo run"}
+          </button>
+          <p className="title-mode-note">
+            Solo run: round after round on your own. Each cleared round banks its salvage, raises the
+            quota and moves you to the other site. One wipe ends the run.
+          </p>
+          <button className="btn" disabled={busy !== null} onClick={() => void go("create")}>
             {createLabel}
           </button>
           <div className="join-row">

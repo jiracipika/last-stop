@@ -2,7 +2,7 @@
 // Every def is original: chunky low-poly shapes are generated procedurally
 // on the client from `mesh` + `color`.
 
-import { LOOT_SPAWNS, PART_SPAWNS } from "./map.js";
+import { LOOT_SPAWNS, PART_SPAWNS, type SpawnPoint } from "./map.js";
 import { SLOTS } from "./constants.js";
 
 export interface ItemDef {
@@ -60,10 +60,17 @@ export interface PlannedItem {
   yaw: number;
 }
 
-/** Deterministic per-seed spawn plan; always completable by construction. */
-export function planSpawns(rng: () => number, playerCount: number): { items: PlannedItem[]; part: PlannedItem } {
+/** Deterministic per-seed spawn plan; always completable by construction.
+ *  The spawn-point lists default to the Pale Lantern motel — pass a site's
+ *  lootSpawns / partSpawns for any other map. */
+export function planSpawns(
+  rng: () => number,
+  playerCount: number,
+  lootSpawns: SpawnPoint[] = LOOT_SPAWNS,
+  partSpawns: SpawnPoint[] = PART_SPAWNS,
+): { items: PlannedItem[]; part: PlannedItem } {
   // Shuffle loot spawn points, then deal items onto them.
-  const pts = [...LOOT_SPAWNS];
+  const pts = [...lootSpawns];
   for (let i = pts.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     [pts[i], pts[j]] = [pts[j]!, pts[i]!];
@@ -105,7 +112,7 @@ export function planSpawns(rng: () => number, playerCount: number): { items: Pla
     items.push({ defId: heavyDefs[i % heavyDefs.length]!, x: p.x, z: p.z, yaw: rng() * Math.PI * 2 });
   }
 
-  const pp = PART_SPAWNS[Math.floor(rng() * PART_SPAWNS.length)]!;
+  const pp = partSpawns[Math.floor(rng() * partSpawns.length)]!;
   const part: PlannedItem = { defId: "distributor", x: pp.x, z: pp.z, yaw: 0 };
   return { items, part };
 }
