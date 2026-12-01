@@ -48,6 +48,7 @@ export class AvatarView {
   private readonly body = new THREE.Group();
   private readonly head = new THREE.Group();
   private readonly arms = [new THREE.Group(), new THREE.Group()];
+  private readonly wheelKit = new THREE.Group();
   private readonly legs = [new THREE.Group(), new THREE.Group()];
   private readonly flashlight = new THREE.SpotLight(0xfff2cc, 0, 16, 0.42, 0.5, 1.2);
   private readonly flashlightTarget = new THREE.Object3D();
@@ -57,7 +58,7 @@ export class AvatarView {
   private lastZ = 0;
   private speed = 0;
 
-  constructor(readonly sid: string, readonly colorIdx: number, readonly nick: string, readonly hat: number, fabric: THREE.Texture) {
+  constructor(readonly sid: string, readonly colorIdx: number, readonly nick: string, readonly hat: number, readonly gear: number, fabric: THREE.Texture) {
     const suitColor = new THREE.Color(crewHex(colorIdx));
     const cloth = (color: number | THREE.Color) => new THREE.MeshLambertMaterial({ color, map: fabric });
     const suit = cloth(suitColor);
@@ -65,6 +66,8 @@ export class AvatarView {
     const trim = new THREE.MeshLambertMaterial({ color: 0x22282d });
     const skin = new THREE.MeshLambertMaterial({ color: skinColors[colorIdx % skinColors.length] });
     const strip = new THREE.MeshLambertMaterial({ color: 0xe7d4a5, emissive: 0x554930 });
+    const wheelKit = this.wheelKit;
+    this.group.add(wheelKit);
     const hatMat = cloth(hatColors[hat] ?? hatColors[0]!);
 
     this.body.position.y = 1.03;
@@ -115,6 +118,15 @@ export class AvatarView {
       box(arm, trim, side * 0.035, -0.39, 0.012, 0.145, 0.15, 0.143);
 
       const leg = this.legs[i]!;
+      if (gear) {
+        const offset = gear === 2 ? 0.21 : 0.082;
+        if (gear === 2 && i === 0) box(wheelKit, hatMat, 0, 0.105, 0, 0.57, 0.045, 0.32);
+        for (const z of [-0.11, 0.11]) {
+          const x = gear === 2 ? side * offset : side * 0.145;
+          mesh(wheelKit, new THREE.CylinderGeometry(0.055, 0.055, gear === 2 ? 0.075 : 0.16, 10),
+            hatMat, x, 0.055, z).rotation.z = Math.PI / 2;
+        }
+      }
       leg.position.set(side * 0.145, 0.77, 0);
       mesh(leg, new THREE.CapsuleGeometry(0.105, 0.40, 2, 7), pants, 0, -0.30, 0);
       box(leg, trim, 0, -0.39, 0.079, 0.15, 0.169, 0.076);
@@ -158,6 +170,7 @@ export class AvatarView {
 
     const seated = p.seat > 0;
     const fallen = p.dead || p.downed;
+    this.wheelKit.visible = !seated && !fallen;
     const movingSpeed = moved < 1.3 && !seated && !fallen ? Math.min(PLAYER.SPRINT, moved / Math.max(dt, 1e-3)) : 0;
     this.speed += (movingSpeed - this.speed) * Math.min(1, 8 * dt);
     const moving = this.speed > 0.4 && !seated && !fallen;
@@ -174,8 +187,8 @@ export class AvatarView {
     const carrying = !!(p.carrying || p.carryBody);
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
-      this.legs[i]!.position.y = seated ? 0.56 : 0.77;
-      this.legs[i]!.rotation.x = seated ? -1.05 : stride * side * 0.66;
+      this.legs[i]!.position.y = seated ? 0.56 : this.gear ? 0.88 : 0.77;
+      this.legs[i]!.rotation.x = seated ? -1.05 : stride * side * (this.gear ? 0.09 : 0.66);
       this.arms[i]!.position.y = seated ? 1.10 : 1.29;
       this.arms[i]!.rotation.set(carrying ? -1.23 : seated ? -0.73 : -stride * side * 0.52, 0, carrying ? -side * 0.10 : 0);
     }
