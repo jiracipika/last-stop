@@ -5,7 +5,7 @@
 import {
   AABB, Body, MoveInput, stepPlayer, stepFreeItem, stepVan, carrySpeedFactor, vanLocalToWorld, vanWorldToLocal, vanRearHandles,
   stepVehicle, VAN_CFG, CART_CFG, CART, CART_START, SEAT, SLOTS, SHOP,
-  PLAYER, CARRY, NOISE, VAN, MISSION, FRAGILE_IMPACT_V, FRAGILE_DPS, WRECKED_AT, WRECKED_VALUE_FACTOR,
+  wheelSpeed, PLAYER, CARRY, NOISE, VAN, MISSION, FRAGILE_IMPACT_V, FRAGILE_DPS, WRECKED_AT, WRECKED_VALUE_FACTOR,
   ITEM_DEFS, planSpawns, planValue, quotaFor, missionSeconds, pickModifiers, stowable,
   doorAabb, MAPS, MAP_IDS, DEFAULT_MAP_ID, HIDE, soloQuotaMul, soloSpeedBonus, soloSeconds, soloSeverityCap,
   mulberry32, clamp, dist2d, hasLineOfSight, circleVsAabb,
@@ -53,6 +53,7 @@ export interface RPlayer {
   carryBody: string;
   /** this (dead) player's body has been loaded into the van */
   bodyVan: boolean;
+  gear: number;
   hat: number;
   stabilize: boolean;
   interactKind: "" | "revive" | "install";
@@ -306,7 +307,7 @@ export class World {
       }
     }
     const p: RPlayer = {
-      sid, nick, color, hat, ready: false, host, connected: true,
+      sid, nick, color, hat, gear: 0, ready: false, host, connected: true,
       body: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, grounded: true },
       yaw: Math.PI, pitch: 0,
       input: { mx: 0, mz: 0, yaw: Math.PI, sprint: false, jump: false, interact: false },
@@ -579,7 +580,7 @@ export class World {
     if (p.downed || p.dead || p.seat > 0) return 0;
     const moving = Math.hypot(p.input.mx, p.input.mz) > 0.1;
     const wantSprint = p.input.sprint && moving && p.stamina > 0.5;
-    let factor = 1;
+    let factor = p.carryBody || p.carrying ? 1 : wheelSpeed(p.gear);
     let sprintAllowed = true;
     if (p.carryBody) {
       // hauling a coworker reads as a fixed heavy load (mirrored EXACTLY in
@@ -2051,6 +2052,7 @@ export class World {
     sp.seat = p.seat;
     sp.hidden = p.hidden;
     sp.hat = p.hat;
+    sp.gear = p.gear;
     sp.driving = p.seat === 1 || p.seat === SEAT.CART_DRIVER;
     sp.noiseScore = p.noiseScore;
     sp.deliveredValue = p.deliveredValue;

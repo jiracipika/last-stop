@@ -161,6 +161,15 @@ export function LobbyOverlay({
           </button>
         </div>
         <p className="hint site-tagline">{nextSite.tagline}</p>
+        {me && <label className="field">
+          <span>Crew wheels · one rider per crew</span>
+          <select value={me.gear} onChange={event => net.act("gear", { gear: Number(event.target.value) })}
+            disabled={!connected || players.some(({ sid, p }) => sid !== net.sid && p.gear > 0)}>
+            <option value={0}>Work boots</option>
+            <option value={1}>Roller skates · 12% faster empty-handed</option>
+            <option value={2}>Skateboard · 16% faster empty-handed</option>
+          </select>
+        </label>}
         {me && (outfit ? (
           <div className="lobby-outfit">
             <label className="field outfit-nick">

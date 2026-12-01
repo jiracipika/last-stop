@@ -1404,12 +1404,12 @@ export class Engine {
     for (const [sid, p] of st.players) {
       seen.add(sid);
       let av = this.avatars.get(sid);
-      if (!av || av.colorIdx !== p.color || av.hat !== p.hat || av.nick !== p.nick) {
+      if (!av || av.colorIdx !== p.color || av.gear !== p.gear || av.hat !== p.hat || av.nick !== p.nick) {
         if (av) {
           this.scene.remove(av.group);
           av.dispose();
         }
-        av = new AvatarView(sid, p.color, p.nick, p.hat, this.workwear);
+        av = new AvatarView(sid, p.color, p.nick, p.hat, p.gear, this.workwear);
         this.avatars.set(sid, av);
         this.scene.add(av.group);
       }

@@ -11,6 +11,14 @@ export function handleAction(
 ): void {
   const kind = String(data.k ?? "");
   switch (kind) {
+    case "gear": {
+      const gear = data.gear;
+      if (w.phase !== "lobby" || (gear !== 0 && gear !== 1 && gear !== 2)) return;
+      if (gear && [...w.players.values()].some(other => other.sid !== p.sid && other.gear)) return;
+      p.gear = gear;
+      w.syncPlayerSchema(p, true);
+      return;
+    }
     case "profile": {
       if (w.phase !== "lobby" && w.phase !== "results") return;
       // 0.15s: a wardrobe click-spree (color, then hat, then nick) must

@@ -52,6 +52,7 @@ export const PlayerState = schema(
     biggestLoss: t.float64(),
     lossItem: t.string(),
     downedCount: t.uint8(),
+    gear: t.uint8(), // 0 boots, 1 roller skates, 2 skateboard
   },
   "PlayerState",
 );

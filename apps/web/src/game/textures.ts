@@ -127,6 +127,16 @@ export function buildTextures(): Tex {
     for (let i = 0; i < 13; i++) {
       blob(ctx, rnd() * s, rnd() * s, 22 + rnd() * 74, i % 2 ? "#4e5860" : "#10181e", 0.23);
     }
+    // Parallel tire scuffs feather into the aggregate along a turning arc.
+    for (const offset of [0, 66]) {
+      for (let tread = 0; tread < 6; tread++) {
+        ctx.strokeStyle = "rgba(8,12,16,0.27)";
+        ctx.lineWidth = 2 + rnd();
+        ctx.beginPath();
+        ctx.arc(-80, -115, 350 + offset + tread * 3, 0.38, 1.33);
+        ctx.stroke();
+      }
+    }
     speckle(ctx, rnd, s, 4100, "#96a19c", "#05070a");
     for (let i = 0; i < 5; i++) crack(ctx, rnd, s);
     // tar repair patches
@@ -211,6 +221,15 @@ export function buildTextures(): Tex {
     const rnd = (ctx as CanvasRenderingContext2D & { rnd: () => number }).rnd;
     ctx.fillStyle = PAL.teal;
     ctx.fillRect(0, 0, s, s);
+    // Rain carries rust down from chipped enamel in narrow streaks.
+    for (let chip = 0; chip < 24; chip++) {
+      const x = rnd() * s, y = rnd() * s, length = 8 + rnd() * 48;
+      const trail = ctx.createLinearGradient(x, y, x, y + length);
+      trail.addColorStop(0, "rgba(129,68,40,0.65)");
+      trail.addColorStop(1, "rgba(129,68,40,0)");
+      ctx.fillStyle = trail;
+      ctx.fillRect(x, y, 1 + rnd() * 2, length);
+    }
     speckle(ctx, rnd, s, 1100, "#6fa39c", "#2b464a");
     // block coursing (16" block -> ~3 courses per meter; 8 rows over the wall)
     ctx.strokeStyle = "rgba(20,32,34,0.5)";

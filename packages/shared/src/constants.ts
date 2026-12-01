@@ -1,5 +1,7 @@
 // Central tuning values shared by the authoritative server and client prediction.
 
+export const wheelSpeed = (gear: number): number => gear === 1 ? 1.12 : gear === 2 ? 1.16 : 1;
+
 export const TICK_HZ = 30;
 export const TICK_DT = 1 / TICK_HZ;
 // state broadcast rate: match the tick (30 Hz). The old 20 Hz patches were the

@@ -233,9 +233,12 @@ export function stepVehicle(
 ): { impact: number } {
   const accelerating = input.throttle > 0.05;
   const braking = input.throttle < -0.05;
-  if (accelerating) v.speed += cfg.ACCEL * input.throttle * dt;
+  if (accelerating) {
+    if (v.speed < 0) v.speed = Math.min(0, v.speed + cfg.BRAKE * dt);
+    else v.speed += cfg.ACCEL * input.throttle * dt;
+  }
   else if (braking) {
-    if (v.speed > 0.1) v.speed -= cfg.BRAKE * dt; // brake
+    if (v.speed > 0) v.speed = Math.max(0, v.speed - cfg.BRAKE * dt); // brake
     else v.speed = Math.max(-cfg.MAX_REVERSE, v.speed - cfg.REVERSE_ACCEL * dt); // reverse
   }
   if (input.handbrake) {
@@ -248,7 +251,7 @@ export function stepVehicle(
   v.speed = clamp(v.speed, -cfg.MAX_REVERSE, cfg.MAX_SPEED);
 
   // steering scales down at speed for stability
-  const steerAmount = input.steer * cfg.STEER_RATE * (1 / (1 + Math.abs(v.speed) * 0.045));
+  const steerAmount = input.steer * (0.65 + 0.35 * Math.abs(input.steer)) * cfg.STEER_RATE * (1 / (1 + Math.abs(v.speed) * 0.045));
   v.yaw += steerAmount * clamp(v.speed / 3, -1, 1) * dt * 2.2;
 
   const fx = Math.sin(v.yaw);

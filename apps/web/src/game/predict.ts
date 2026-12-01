@@ -1,6 +1,6 @@
 // Local prediction for the owning player: same shared step function as the
 // server, with input-sequence reconciliation against authoritative patches.
-import { Body, MoveInput, stepPlayer, carrySpeedFactor, PLAYER, CARRY, ITEM_DEFS, clamp } from "@last-stop/shared";
+import { Body, MoveInput, stepPlayer, wheelSpeed, carrySpeedFactor, PLAYER, CARRY, ITEM_DEFS, clamp } from "@last-stop/shared";
 import type { RoomState } from "@last-stop/shared";
 
 interface RingEntry {
@@ -62,7 +62,7 @@ export class Predictor {
     if (!me || me.downed || me.dead || me.seat > 0) return 0;
     const moving = Math.hypot(input.mx, input.mz) > 0.1;
     let wantSprint = input.sprint === true && moving && me.stamina > 0.5;
-    let factor = 1;
+    let factor = me.carryBody || me.carrying ? 1 : wheelSpeed(me.gear);
     if (me.carryBody) {
       // hauling a coworker's body: fixed heavy load, no sprint — mirrors the
       // server's effectiveSpeed body branch EXACTLY (same constant)
