@@ -70,7 +70,7 @@ test("wardrobe edits land live for the whole crew", async ({ browser }) => {
 
   // a free color + the beanie, then one save commits name, color and hat
   await pageB.locator(".lobby-outfit .swatch").nth(3).click();
-  await pageB.locator(".lobby-outfit select").selectOption("2");
+  await pageB.getByRole("radio", { name: "Beanie" }).click();
   await pageB.getByRole("button", { name: "Save outfit" }).click();
 
   // A's roster shows the new name; A's engine rebuilt B's avatar mesh for the
