@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 import { COURSE, TICK_DT, VAN, VAN_START } from "@last-stop/shared";
 import { World } from "../sim/world.js";
 
-function scene(players = 2) {
-  const w = new World();
+function scene(players = 2, map = "motel") {
+  const w = new World(map);
   w.arriveEnabled = true;
   w.modifiersOverride = [];
   w.testQuota = 0; // quota met the moment the part installs -> easy escape flip
@@ -71,6 +71,16 @@ describe("drive-in course", () => {
     const stages = w.events.filter((e) => e.t === "course").map((e) => e.stage);
     expect(stages).toEqual([1, 2, 3]);
     expect(w.events.some((e) => e.t === "arrived")).toBe(true);
+  });
+
+  it.each(["motel", "drivein"])("completes the %s course under manual throttle with a full crew", (map) => {
+    const { w } = scene(4, map);
+    expect(w.map.id).toBe(map);
+    const duration = driveIn(w);
+    expect(duration).toBeLessThan(35);
+    expect(w.phase).toBe("scavenge");
+    expect(w.courseStage).toBe(3);
+    expect(w.events.some(e => e.t === "courseAuto")).toBe(false);
   });
 
   it("solo shift: the lone player is the driver by necessity", () => {

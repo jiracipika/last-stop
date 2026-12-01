@@ -759,3 +759,8 @@ export function nearestNavNode(x: number, z: number, map: MapDef = MOTEL): numbe
   }
   return best;
 }
+
+/** Rooms use quieter, smoother wheel audio than the weathered exterior. */
+export function isIndoorSurface(map: MapDef, x: number, z: number): boolean {
+  return map.rooms.some(room => x >= room.x0 && x <= room.x1 && z >= room.z0 && z <= room.z1);
+}

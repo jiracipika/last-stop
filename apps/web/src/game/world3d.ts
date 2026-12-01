@@ -530,6 +530,13 @@ export class World3D {
       this.smesh(brace);
     }
     this.group.add(this.sbox(width + 0.2, 0.25, 0.5, steel, cx, h + 0.12, cz));
+    // Faded framing lines and the original screen's star crest are baked with the facade.
+    const border = this.solid(0x6c756f);
+    for (const y of [h * 0.24, h * 0.82]) {
+      this.smesh(this.box(width * 0.86, 0.055, 0.04, border, cx, y, faceZ));
+    }
+    this.textPanel([{ text: "✦", color: "#c6a263", fy: 0.50, fh: 0.75 }],
+      1.8, 1, cx, h * 0.85, faceZ + 0.03, 0, "", 0.75);
     // the title is still up there, faded
     this.textPanel(
       [
@@ -1564,6 +1571,14 @@ export class World3D {
     // double-sided cabinet
     const cabinet = this.box(2.6, 4.4, 0.5, this.solid(0x2a2228), 0, 5.3, 0);
     g.add(cabinet);
+    if (this.map.id === "motel") {
+      const frame = this.solid(0x3a2e28);
+      const amberGlass = this.glassDark(0xa4723f);
+      g.add(this.box(0.82, 0.79, 0.48, amberGlass, 0, 7.85, 0));
+      g.add(this.box(1.07, 0.16, 0.65, frame, 0, 7.47, 0));
+      g.add(this.box(1.17, 0.22, 0.72, frame, 0, 8.28, 0));
+      g.add(this.box(0.4, 0.21, 0.38, frame, 0, 8.49, 0));
+    }
     const signTex = (): THREE.CanvasTexture => {
       const c = document.createElement("canvas");
       c.width = 256;

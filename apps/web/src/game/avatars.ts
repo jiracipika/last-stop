@@ -170,11 +170,13 @@ export class AvatarView {
 
     const seated = p.seat > 0;
     const fallen = p.dead || p.downed;
-    this.wheelKit.visible = !seated && !fallen;
+    const carrying = !!(p.carrying || p.carryBody);
+    const rolling = this.gear > 0 && !carrying && !seated && !fallen;
+    this.wheelKit.visible = rolling;
     const movingSpeed = moved < 1.3 && !seated && !fallen ? Math.min(PLAYER.SPRINT, moved / Math.max(dt, 1e-3)) : 0;
     this.speed += (movingSpeed - this.speed) * Math.min(1, 8 * dt);
     const moving = this.speed > 0.4 && !seated && !fallen;
-    this.walkPhase += moving ? dt * this.speed * 3.2 : 0;
+    this.walkPhase += moving ? dt * this.speed * (rolling ? 1.15 : 3.2) : 0;
     const stride = moving ? Math.sin(this.walkPhase) : 0;
     this.group.position.set(p.x, fallen ? 0.36 : seated ? (SEAT.isCart(p.seat) ? 0.25 : 0.48) : p.y, p.z);
     this.group.rotation.set(p.dead ? Math.PI / 2 : p.downed ? Math.PI / 2 - 0.15 : 0, p.yaw, 0, "YXZ");
@@ -184,11 +186,11 @@ export class AvatarView {
     this.head.rotation.set(fallen ? 0 : -p.pitch * 0.35, 0, -stride * 0.06);
     this.body.position.y = seated ? 0.86 : 1.03;
 
-    const carrying = !!(p.carrying || p.carryBody);
+    const push = moving && rolling ? Math.max(0, stride) ** 2 : 0;
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
-      this.legs[i]!.position.y = seated ? 0.56 : this.gear ? 0.88 : 0.77;
-      this.legs[i]!.rotation.x = seated ? -1.05 : stride * side * (this.gear ? 0.09 : 0.66);
+      this.legs[i]!.position.y = seated ? 0.56 : rolling ? 0.88 : 0.77;
+      this.legs[i]!.rotation.x = seated ? -1.05 : rolling ? (this.gear === 2 ? (i === 1 ? push * 0.55 : 0) : Math.max(0, stride * side) * 0.38) : stride * side * 0.66;
       this.arms[i]!.position.y = seated ? 1.10 : 1.29;
       this.arms[i]!.rotation.set(carrying ? -1.23 : seated ? -0.73 : -stride * side * 0.52, 0, carrying ? -side * 0.10 : 0);
     }

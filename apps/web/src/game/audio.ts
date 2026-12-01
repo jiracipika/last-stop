@@ -193,6 +193,15 @@ export class GameAudio {
     return { pan, atten };
   }
 
+  wheelRoll(gear: number, indoors: boolean, source?: {
+    x: number; z: number; cam: { x: number; z: number; yaw: number };
+  }): void {
+    const { pan, atten } = source ? this.spatial(source.x, source.z, source.cam) : { pan: 0, atten: 1 };
+    if (atten < 0.05) return;
+    this.noise((indoors ? 0.025 : 0.052) * atten, 0.22, indoors ? 640 : 1200, "bandpass", pan);
+    this.tone(gear === 2 ? 115 : 175, 0.022 * atten, 0.12, "triangle", 0, pan);
+  }
+
   footstep(sprint: boolean): void {
     this.noise(sprint ? 0.05 : 0.03, 0.09, sprint ? 900 : 600);
   }
