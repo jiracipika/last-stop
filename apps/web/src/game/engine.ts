@@ -7,7 +7,7 @@ import * as THREE from "three";
 import {
   vanLocalToWorld, vanWorldToLocal, vanRearHandles, AABB, HIDE, doorAabb, ITEM_DEFS, PLAYER, VAN, CARRY, dist2d, clamp,
   CART, SEAT, stowable, missionSeconds, soloSeconds,
-  SnapBuf, hasLineOfSight, mapById, DEFAULT_MAP_ID,
+  SnapBuf, isIndoorSurface, hasLineOfSight, mapById, DEFAULT_MAP_ID,
   type RoomState, type PlayerState, type MapDef, QUICK_MESSAGES,
 } from "@last-stop/shared";
 import { World3D } from "./world3d.js";
@@ -1350,11 +1350,15 @@ export class Engine {
       // footsteps locally
       const v = Math.hypot(this.predictor.body.vx, this.predictor.body.vz);
       this.bobPhase += dt * (v * (me.sprinting ? 3.4 : 2.6));
-      if (v > 1.4) {
+      const rolling = me.gear > 0 && !me.carrying && !me.carryBody;
+      if (v > 1.4 && this.predictor.body.grounded) {
         this.stepAcc += dt * v;
-        if (this.stepAcc > (me.sprinting ? 2.4 : 1.8)) {
+        if (this.stepAcc > (rolling ? 0.95 : me.sprinting ? 2.4 : 1.8)) {
           this.stepAcc = 0;
-          audio.footstep(me.sprinting);
+          if (rolling) {
+            const { x, z } = this.predictor.body;
+            audio.wheelRoll(me.gear, isIndoorSurface(this.map, x, z));
+          } else audio.footstep(me.sprinting);
         }
       }
     }
@@ -1612,9 +1616,11 @@ export class Engine {
       return;
     }
     stride.acc += moved;
-    if (stride.acc >= REMOTE_STRIDE) {
+    const rolling = p.gear > 0 && !p.carrying && !p.carryBody;
+    if (stride.acc >= (rolling ? 1.25 : REMOTE_STRIDE)) {
       stride.acc = 0;
-      audio.playEventAt("pstep", rx, rz, cam, p.sprinting);
+      if (rolling) audio.wheelRoll(p.gear, isIndoorSurface(this.map, rx, rz), { x: rx, z: rz, cam });
+      else audio.playEventAt("pstep", rx, rz, cam, p.sprinting);
     }
   }
 

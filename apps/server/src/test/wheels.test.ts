@@ -2,10 +2,11 @@ import { expect, it } from "vitest";
 import { World } from "../sim/world.js";
 import { handleAction } from "../sim/actions.js";
 
-it("reserves one rider slot and releases it when the rider switches to boots", () => {
+it.each([2, 4])("reserves and releases one rider slot in a %i-player crew", (crewSize) => {
   const world = new World();
   const a = world.addPlayer("a", "A", 0, true);
   const b = world.addPlayer("b", "B", 1, false);
+  for (let i = 2; i < crewSize; i++) world.addPlayer(String(i), `Crew ${i}`, i, false);
   const choose = (player: typeof a, gear: number) =>
     handleAction(world, player, { k: "gear", gear }, () => true, () => {});
   choose(a, 1);
