@@ -9,6 +9,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter @last-stop/server test",
     "dev:server": "pnpm --filter @last-stop/server dev",
+    "host": "pnpm --filter @last-stop/web build --mode selfhost && pnpm --filter @last-stop/server exec node --import tsx src/index.ts --serve-web",
     "dev:web": "pnpm --filter @last-stop/web dev",
     "e2e": "playwright test -c e2e/playwright.config.ts",
     "verify": "pnpm typecheck && pnpm test && pnpm build && pnpm e2e"

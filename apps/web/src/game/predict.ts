@@ -31,6 +31,7 @@ export class Predictor {
   visX = 0;
   visZ = 0;
   private ring: RingEntry[] = [];
+  private lastSnapshot = -Infinity;
   private colliders: () => import("@last-stop/shared").AABB[];
 
   constructor(colliders: () => import("@last-stop/shared").AABB[]) {
@@ -44,11 +45,13 @@ export class Predictor {
     this.body.vx = 0;
     this.body.vz = 0;
     this.body.vy = 0;
+    this.body.grounded = true;
     this.yaw = yaw;
     this.bumpImpulse = 0;
     this.visX = 0;
     this.visZ = 0;
     this.ring = [];
+    this.lastSnapshot = -Infinity;
   }
 
   /** Client-side speed estimate mirroring the server's effectiveSpeed EXACTLY
@@ -87,9 +90,6 @@ export class Predictor {
   }
 
   step(dt: number, input: MoveInput & { interact: boolean }, speed: number): void {
-    if (speed <= 0) {
-      // still apply gravity/ground so jumps stay consistent
-    }
     const preVx = this.body.vx;
     const preVz = this.body.vz;
     const ghost = { ...this.body };
@@ -124,7 +124,9 @@ export class Predictor {
   }
 
   /** Reconcile against the authoritative position for a given input seq. */
-  reconcile(serverX: number, serverZ: number, serverSeq: number): void {
+  reconcile(serverX: number, serverZ: number, serverSeq: number, snapshot: number): void {
+    if (snapshot === this.lastSnapshot) return;
+    this.lastSnapshot = snapshot;
     // find the ring entry at/just before the acked sequence
     let entry: RingEntry | undefined;
     for (let i = this.ring.length - 1; i >= 0; i--) {
@@ -135,10 +137,8 @@ export class Predictor {
     }
     if (!entry) {
       // no history (just joined/restarted): hard sync
-      this.body.x = serverX;
-      this.body.z = serverZ;
-      this.visX = 0;
-      this.visZ = 0;
+      this.reset(serverX, serverZ, this.yaw);
+      this.lastSnapshot = snapshot;
       return;
     }
     const ex = serverX - entry.x;
@@ -146,20 +146,27 @@ export class Predictor {
     const err = Math.hypot(ex, ez);
     if (err > 3) {
       // teleport-class jump (respawn/escape/hidden): hard cut, no glide
-      this.body.x = serverX;
-      this.body.z = serverZ;
-      this.visX = 0;
-      this.visZ = 0;
+      this.reset(serverX, serverZ, this.yaw);
+      this.lastSnapshot = snapshot;
       return;
     }
     // the sim body corrects partially; the un-applied remainder becomes a
     // decaying render offset so reconciliation reads as a drift to truth
     // instead of the old hard snap (the sprint rubber-band)
     const k = err > 0.6 ? 0.6 : err > 0.03 ? 0.2 : 0;
-    this.body.x += ex * k;
-    this.body.z += ez * k;
-    this.visX = clampVis(this.visX + ex * (1 - k));
-    this.visZ = clampVis(this.visZ + ez * (1 - k));
+    const dx = ex * k;
+    const dz = ez * k;
+    this.body.x += dx;
+    this.body.z += dz;
+    // Future acknowledgements must see the corrected timeline. Preserve the
+    // current rendered position and let the visual offset decay each frame.
+    for (const sample of this.ring) {
+      if (sample.seq < entry.seq) continue;
+      sample.x += dx;
+      sample.z += dz;
+    }
+    this.visX = clampVis(this.visX - dx);
+    this.visZ = clampVis(this.visZ - dz);
   }
 
   /** Render position: the sim body plus the decaying reconciliation offset. */

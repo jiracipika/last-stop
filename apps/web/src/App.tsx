@@ -205,7 +205,10 @@ export function App(): React.ReactElement {
       engine?.setAttract(false); // hand the camera over; input listeners attach
       engine?.stop(); // attract rendering halts the moment a join starts
       try {
-        if (mode === "quick") {
+        if (mode === "localSolo") {
+          await net.startLocalSolo(prefs.nick || "Rookie", prefs.color, prefs.hat);
+          store.set({ roomCode: "" });
+        } else if (mode === "quick") {
           const roomCode = await net.findCrew(prefs.nick || "Rookie", prefs.color, prefs.hat);
           store.set({ roomCode });
         } else if (mode === "create" || mode === "solo") {

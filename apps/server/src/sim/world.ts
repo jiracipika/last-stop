@@ -2,7 +2,6 @@
 // The GameRoom drives this at a fixed 30 Hz; everything gameplay-relevant is
 // decided here and mirrored into the Colyseus schema.
 
-import { randomInt } from "node:crypto";
 import {
   AABB, Body, MoveInput, stepPlayer, stepFreeItem, stepVan, carrySpeedFactor, vanLocalToWorld, vanWorldToLocal, vanRearHandles,
   stepVehicle, VAN_CFG, CART_CFG, CART, CART_START, SEAT, SLOTS, SHOP,
@@ -397,7 +396,7 @@ export class World {
     if (this.soloRun && this.round === 0) this.round = 1;
     const count = Math.max(1, this.players.size);
     this.soloMode = count === 1;
-    this.seed = randomInt(0, 0xffffffff);
+    this.seed = globalThis.crypto.getRandomValues(new Uint32Array(1))[0]!;
     const rng = mulberry32(this.seed);
     this.rng = rng;
     this.modifiers = this.modifiersOverride ?? (
@@ -1386,7 +1385,7 @@ export class World {
     this.stepCartSim(dt);
     const enemyPaused =
       this.testFreezeEnemyAfterDown && [...this.players.values()].some((p) => p.connected && p.downed);
-    if ((this.phase === "scavenge" || this.phase === "escape") && process.env.LS_DISABLE_ENEMY !== "1" && !enemyPaused) {
+    if ((this.phase === "scavenge" || this.phase === "escape") && (typeof process === "undefined" || process.env.LS_DISABLE_ENEMY !== "1") && !enemyPaused) {
       this.enemy.step(dt);
     }
     this.checkMissionEnd();

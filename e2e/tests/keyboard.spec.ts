@@ -5,7 +5,8 @@ test("denied mouse capture leaves keyboard play available and pause releases mov
     HTMLElement.prototype.requestPointerLock = () => Promise.reject(new DOMException("Denied", "NotAllowedError"));
   });
   await page.goto("http://127.0.0.1:5173");
-  await page.getByRole("button", { name: "Solo run" }).click();
+  await page.getByText("More ways to play", { exact: true }).click();
+  await page.getByRole("button", { name: "Solo run (online)" }).click();
   await page.getByRole("button", { name: "Clock in" }).click();
   await page.locator(".click-catch").click();
   await expect(page.locator(".lock-hint")).toBeVisible();

@@ -30,6 +30,26 @@ pnpm dev:server
 pnpm dev:web
 ```
 
+## Host a crew on your computer
+
+With Node.js and pnpm installed, run these commands from the repository root:
+
+```bash
+pnpm install
+pnpm host
+```
+
+Open <http://localhost:2567> and choose **Start a new shift**. The game page and
+the room server share the same address. Keep the terminal open during the session.
+On the same network, friends open `http://<host LAN IP>:2567` and enter your room
+code. If you copy an invite, open the game through your LAN IP first so the link
+contains an address friends can reach. For friends outside your network, use a
+reachable HTTPS address with WebSocket support or a private VPN shared by the crew.
+
+For a single-player run, choose **Play solo locally** on the title screen. Once the
+game page and solo code have loaded, the browser runs the simulation without a game
+server. Progress through the run is tied to the open tab.
+
 ## Live links
 
 All three environments are in the table at the top of this README. Staging and Beta point at

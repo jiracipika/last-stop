@@ -3,6 +3,8 @@
 import { Client, MatchMakeError, type Room } from "@colyseus/sdk";
 import { RoomState } from "@last-stop/shared";
 
+import type { LocalSolo } from "./localSolo.js";
+
 export type Ev = { t: string; [k: string]: unknown };
 
 export type ConnStatus = "idle" | "connecting" | "connected" | "error" | "reconnecting";
@@ -25,6 +27,7 @@ export class Net {
   private pingSentAt = 0;
   private reconnectionToken = "";
   private connectionGeneration = 0;
+  private local: LocalSolo | null = null;
 
   constructor(url: string) {
     this.client = new Client(url, {
@@ -53,6 +56,7 @@ export class Net {
   }
 
   get state(): RoomState | null {
+    if (this.local) return this.local.world.state;
     const state = this.room?.state;
     // The SDK resolves joining before its first full state can arrive. Rendering
     // that empty schema can throw on van/enemy and permanently stop the frame loop.
@@ -60,7 +64,7 @@ export class Net {
   }
 
   get sid(): string {
-    return this.room?.sessionId ?? "";
+    return this.local?.player.sid ?? this.room?.sessionId ?? "";
   }
 
   static code(): string {
@@ -70,6 +74,17 @@ export class Net {
     let code = "";
     for (let i = 0; i < 5; i++) code += alphabet[buf[i]! % alphabet.length];
     return code;
+  }
+
+  async startLocalSolo(nick: string, color: number, hat: number): Promise<void> {
+    const { LocalSolo } = await import("./localSolo.js");
+    this.local = new LocalSolo(nick, color, hat, (event) => this.emit(event));
+    activeNet = this;
+    this.setStatus("connected");
+  }
+
+  advanceLocal(dt: number): boolean {
+    return this.local?.advance(dt) ?? false;
   }
 
   /** Create a crew room. `opts.solo` opens a sealed solo-run room (one seat,
@@ -205,15 +220,18 @@ export class Net {
    *  between fires (dropping inputs and their seqs — lost jumps). The engine
    *  calls this on its own 20 Hz cadence. */
   sendInput(input: Record<string, unknown>): void {
-    if (this.status === "connected") this.room?.send("in", input);
+    if (this.local) this.local.world.setMoveInput(this.local.player, input);
+    else if (this.status === "connected") this.room?.send("in", input);
   }
 
   act(k: string, extra: Record<string, unknown> = {}): void {
-    if (this.status === "connected") this.room?.send("act", { k, ...extra });
+    if (this.local) this.local.act({ k, ...extra });
+    else if (this.status === "connected") this.room?.send("act", { k, ...extra });
   }
 
   leave(): void {
     this.connectionGeneration++;
+    this.local = null;
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
     this.pingTimer = null;
     this.rttMs = -1;
@@ -228,6 +246,7 @@ export class Net {
 }
 
 export function serverUrlFromEnv(): string {
+  if (import.meta.env.MODE === "selfhost") return location.origin;
   const fromEnv = (import.meta.env.VITE_GAME_SERVER_URL as string | undefined)?.trim();
   if (fromEnv) return fromEnv;
   if (import.meta.env.DEV) return "ws://localhost:2567";
