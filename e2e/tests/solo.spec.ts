@@ -28,11 +28,27 @@ function live(page: Page): Promise<{ mapId: string; next: string; solo: boolean;
   });
 }
 
+test("local solo clocks in with matchmaking unavailable", async ({ page }) => {
+  await page.route("**/matchmake/**", (route) => route.abort());
+  const sockets: string[] = [];
+  page.on("websocket", (socket) => {
+    if (socket.url().includes(":2667")) sockets.push(socket.url());
+  });
+  await openTitle(page);
+  await page.getByRole("button", { name: "Play solo locally" }).click();
+  await expect(page.locator(".run-card")).toContainText("ROUND 1");
+  await page.getByRole("button", { name: "Clock in" }).click();
+  await expect(page.locator(".briefing")).toBeVisible();
+  await expect.poll(async () => (await live(page)).phase).toBe("arrive");
+  expect(sockets).toEqual([]);
+});
+
 test("solo run: the crew room shows the ladder, Clock in skips ready-up, the briefing names the site", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await openTitle(page);
-  await page.getByRole("button", { name: "Solo run" }).click();
+  await page.getByText("More ways to play", { exact: true }).click();
+  await page.getByRole("button", { name: "Solo run (online)" }).click();
   await expect(page.locator(".run-card")).toBeVisible({ timeout: 30000 });
   await expect(page.locator(".run-card")).toContainText("ROUND 1");
   // one seat, no ready-up dance, no empty chairs
@@ -64,7 +80,8 @@ test("the crew room's site switch rebuilds the lot and the next shift runs on th
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await openTitle(page);
-  await page.getByRole("button", { name: "Solo run" }).click();
+  await page.getByText("More ways to play", { exact: true }).click();
+  await page.getByRole("button", { name: "Solo run (online)" }).click();
   await expect(page.locator(".run-card")).toBeVisible({ timeout: 30000 });
   await expect.poll(async () => (await live(page)).engine, { timeout: 20000 }).toBe("motel");
 

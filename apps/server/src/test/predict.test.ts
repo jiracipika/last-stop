@@ -47,7 +47,7 @@ describe("predictor input-seq reconciliation", () => {
           for (let k = 0; k < 2; k++) stepPlayer(server, clamped, 1 / 60, PLAYER.SPRINT, NO_COLLIDE);
           lastServerPos = { x: server.x, z: server.z };
           const errBefore = Math.hypot(server.x - pred.body.x, server.z - pred.body.z);
-          pred.reconcile(server.x, server.z, ackedSeq);
+          pred.reconcile(server.x, server.z, ackedSeq, frame);
           const errAfter = Math.hypot(server.x - pred.body.x, server.z - pred.body.z);
           if (frame === probeAt) probe = { errBefore, errAfter };
         }
@@ -76,12 +76,28 @@ describe("predictor input-seq reconciliation", () => {
     void lastServerPos;
   });
 
+  it("applies each snapshot once and corrects smoothly at the same input sequence", () => {
+    const pred = new Predictor(() => NO_COLLIDE);
+    const input = { mx: 0, mz: 0, yaw: 0, jump: false, interact: false };
+    pred.step(1 / 60, input, PLAYER.WALK);
+    pred.reconcile(1, 0, 0, 1);
+    expect(pred.body.x).toBeCloseTo(0.6);
+    expect(pred.renderX()).toBeCloseTo(0);
+
+    pred.step(1 / 60, input, PLAYER.WALK);
+    pred.reconcile(1, 0, 0, 1);
+    expect(pred.body.x).toBeCloseTo(0.6);
+
+    pred.reconcile(1, 0, 0, 2);
+    expect(pred.body.x).toBeCloseTo(0.68);
+  });
+
   it("teleport-class corrections still hard-cut", () => {
     const pred = new Predictor(() => NO_COLLIDE);
     pred.step(1 / 60, { mx: 0, mz: 0, yaw: 0, sprint: false, jump: false, interact: false }, PLAYER.WALK);
     pred.inputSeq = 1;
     pred.step(1 / 60, { mx: 0, mz: 0, yaw: 0, sprint: false, jump: false, interact: false }, PLAYER.WALK);
-    pred.reconcile(20, 5, 1); // spawn-in class jump
+    pred.reconcile(20, 5, 1, 1); // spawn-in class jump
     expect(pred.body.x).toBe(20);
     expect(pred.visX).toBe(0);
   });

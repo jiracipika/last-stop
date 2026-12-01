@@ -5,7 +5,7 @@ import { CrewOptions } from "./CrewOptions.js";
 import { matchmakingMessage } from "../net.js";
 import type { Prefs } from "../App.js";
 
-export type EnterMode = "create" | "join" | "solo" | "quick";
+export type EnterMode = "create" | "join" | "solo" | "quick" | "localSolo";
 
 // Invite links land here as /?code=CODE (legacy links used ?room=). Sanitize
 // hard: uppercase, keep A-Z0-9 only, cap at 5 (the room-code format).
@@ -46,7 +46,9 @@ export function TitleScreen({
     try {
       await onEnter(mode, code);
     } catch (error) {
-      setError(matchmakingMessage(error, mode === "join" ? "join" : "create"));
+      setError(mode === "localSolo"
+        ? "Could not load solo mode. Reload the page and try again."
+        : matchmakingMessage(error, mode === "join" ? "join" : "create"));
     } finally {
       setBusy(null);
     }
@@ -80,11 +82,11 @@ export function TitleScreen({
           <button className="btn primary" disabled={busy !== null} onClick={() => void go("quick")}>
             {busy === "quick" ? "Finding crew…" : "Find a public crew"}
           </button>
-          <button className="btn" disabled={busy !== null} onClick={() => void go("solo")}>
-            {busy === "solo" ? "Connecting…" : "Solo run"}
+          <button className="btn" disabled={busy !== null} onClick={() => void go("localSolo")}>
+            {busy === "localSolo" ? "Loading…" : "Play solo locally"}
           </button>
           <p className="title-mode-note">
-            Solo runs bank salvage between sites. Start a new shift below to invite your own crew.
+            Solo runs play in your browser and bank salvage between sites.
           </p>
           <button className="btn" disabled={busy !== null} onClick={() => void go("create")}>
             {createLabel}
@@ -103,6 +105,17 @@ export function TitleScreen({
               {busy === "join" ? "Connecting…" : "Join crew"}
             </button>
           </div>
+          <details className="title-controls">
+            <summary>More ways to play</summary>
+            <button className="btn" disabled={busy !== null} onClick={() => void go("solo")}>
+              {busy === "solo" ? "Connecting…" : "Solo run (online)"}
+            </button>
+            <p className="title-mode-note">
+              <a href="https://github.com/jiracipika/last-stop#host-a-crew-on-your-computer" target="_blank" rel="noreferrer">
+                Set up a crew server on your computer
+              </a>
+            </p>
+          </details>
           {error && <p role="alert" className="title-connect-error">{error}</p>}
         </div>
 

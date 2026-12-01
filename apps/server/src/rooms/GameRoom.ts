@@ -1,9 +1,10 @@
 // GameRoom: Colyseus lifecycle + message validation around the authoritative
-// World simulation. Runs a fixed 30 Hz tick, patches state at 20 Hz.
+// World simulation. Runs a fixed 30 Hz tick, patches state at 30 Hz.
 
 import { Room, Client, defineRoom, matchMaker } from "@colyseus/core";
-import { TICK_DT, PATCH_MS, MISSION, QUICK_MESSAGES, TICK_HZ } from "@last-stop/shared";
-import { World, type RPlayer } from "../sim/world.js";
+import { TICK_DT, PATCH_MS, MISSION, TICK_HZ } from "@last-stop/shared";
+import { World } from "../sim/world.js";
+import { handleAction } from "../sim/actions.js";
 
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
@@ -74,7 +75,7 @@ export class GameRoom extends Room {
       const round = Number(_options.testRound);
       if (Number.isFinite(round) && round > 0) this.world.round = round;
     }
-    this.setSimulationInterval(() => this.tick(), Math.round(1000 / TICK_HZ));
+    this.setFixedTimestep(() => this.tick(), TICK_HZ);
     this.setPatchRate(PATCH_MS);
     this.autoDispose = true;
     this.onMessage("in", (client, data) => {
@@ -104,7 +105,12 @@ export class GameRoom extends Room {
     this.onMessage("act", (client, data) => {
       const p = this.world.players.get(client.sessionId);
       if (!p || !p.connected || typeof data !== "object" || data === null) return;
-      this.handleAct(client, p, data as Record<string, unknown>);
+      handleAction(
+        this.world, p, data as Record<string, unknown>,
+        (kind, minGap) => this.rateOk(client, kind, minGap),
+        (event) => this.broadcast("ev", event),
+        this.roomName === "publicCrew" ? (isPrivate) => { void this.setPrivate(isPrivate); } : undefined,
+      );
     });
 
     this.onMessage("ping", (client, data) => {
@@ -128,215 +134,6 @@ export class GameRoom extends Room {
     if (now - l.last < l.minGap) return false;
     l.last = now;
     return true;
-  }
-
-  private handleAct(client: Client, p: RPlayer, data: Record<string, unknown>): void {
-    const w = this.world;
-    const kind = String(data.k ?? "");
-    switch (kind) {
-      case "profile": {
-        if (w.phase !== "lobby" && w.phase !== "results") return;
-        // 0.15s: a wardrobe click-spree (color, then hat, then nick) must
-        // land — each edit is a validated lobby-only schema write
-        if (!this.rateOk(client, "profile", 0.15)) return;
-        const nick = typeof data.nick === "string" ? data.nick.slice(0, 16).trim() : p.nick;
-        if (nick) p.nick = nick;
-        if (typeof data.color === "number" && data.color >= 0 && data.color < 8) {
-          const used = new Set([...w.players.values()].filter((o) => o.sid !== p.sid).map((o) => o.color));
-          if (!used.has(data.color)) p.color = data.color;
-        }
-        if (typeof data.hat === "number" && data.hat >= 0 && data.hat <= 4) p.hat = data.hat;
-        w.syncPlayerSchema(p, true);
-        this.broadcast("ev", { t: "profile", sid: p.sid, nick: p.nick, color: p.color, hat: p.hat });
-        return;
-      }
-      case "ready": {
-        if (w.phase !== "lobby") return;
-        p.ready = !p.ready;
-        return;
-      }
-      case "map": {
-        // host picks the next site from the crew room
-        if (w.phase !== "lobby" || !p.host) return;
-        if (!this.rateOk(client, "map", 0.4)) return;
-        if (typeof data.id === "string") w.setNextMap(data.id);
-        return;
-      }
-      case "start": {
-        if (w.phase !== "lobby" || !p.host) return;
-        const all = [...w.players.values()];
-        // a solo run clocks in without the ready-up dance (there is nobody to wait for)
-        if (!w.soloRun && !all.every((o) => o.connected && o.ready)) return;
-        if (this.roomName === "publicCrew") void this.setPrivate(true);
-        w.startMission();
-        return;
-      }
-      case "replay": {
-        if (w.phase !== "results") return;
-        if (!this.rateOk(client, "replay", 3)) return;
-        // solo: a cleared round rolls into the next one; a finished run (or a
-        // co-op shift) drops back at the gas stop
-        if (!w.nextRound()) {
-          w.returnToLobby();
-          if (this.roomName === "publicCrew") void this.setPrivate(false);
-        }
-        return;
-      }
-      case "lobby": {
-        // solo: after a cleared round, swing by the gas stop before the next
-        // one instead of rolling straight in (keeps the run's ladder)
-        if (w.phase !== "results" || !w.soloRun) return;
-        if (!this.rateOk(client, "lobby", 3)) return;
-        w.returnToLobby();
-        return;
-      }
-      case "grab": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "grab", 0.1)) return;
-        const id = typeof data.id === "string" ? data.id : "";
-        w.tryGrab(p, id);
-        return;
-      }
-      case "grabSlot": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "grabSlot", 0.15)) return;
-        const id = typeof data.id === "string" ? data.id : "";
-        w.tryStow(p, id);
-        return;
-      }
-      case "slot": {
-        if (typeof data.i !== "number") return;
-        if (!this.rateOk(client, "slot", 0.08)) return;
-        w.selectSlot(p, Math.max(0, Math.min(2, Math.round(data.i))));
-        return;
-      }
-      case "dropSlot": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "dropSlot", 0.3)) return;
-        w.dropSlot(p);
-        return;
-      }
-      case "storeSlot": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "storeSlot", 0.3)) return;
-        w.storeSlot(p);
-        return;
-      }
-      case "shop": {
-        if (w.phase !== "lobby") return;
-        if (!this.rateOk(client, "shop", 0.4)) return;
-        const item = typeof data.item === "string" ? data.item : "";
-        w.tryBuy(p, item);
-        return;
-      }
-      case "release": {
-        if (!this.rateOk(client, "release", 0.1)) return;
-        w.tryRelease(p, data.thrown === true);
-        return;
-      }
-      case "door": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "door", 0.3)) return;
-        const id = typeof data.id === "string" ? data.id : "";
-        w.toggleDoor(p, id);
-        return;
-      }
-      case "hide": {
-        if (data.out === true) {
-          if (!this.rateOk(client, "hideOut", 0.3)) return;
-          w.exitHide(p);
-        } else {
-          if (!this.rateOk(client, "hideIn", 0.6)) return;
-          if (typeof data.spot === "string") w.tryHide(p, data.spot);
-        }
-        return;
-      }
-      case "flashlight": {
-        if (!this.rateOk(client, "flashlight", 0.2)) return;
-        w.toggleFlashlight(p);
-        return;
-      }
-      case "vanDoors": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "vanDoors", 0.4)) return;
-        w.toggleVanDoors(p);
-        return;
-      }
-      case "vanLights": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "vanLights", 0.4)) return;
-        w.toggleVanLights(p);
-        return;
-      }
-      case "horn": {
-        if (!this.rateOk(client, "horn", 1.2)) return;
-        w.horn(p);
-        return;
-      }
-      case "enterVan": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "enterVan", 0.5)) return;
-        w.tryEnterVan(p, data.driver === true);
-        return;
-      }
-      case "enterCart": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "enterCart", 0.5)) return;
-        w.tryEnterCart(p, data.driver === true);
-        return;
-      }
-      case "exitVan": {
-        if (!this.rateOk(client, "exitVan", 0.5)) return;
-        // handles whichever vehicle the player is seated in (van or cart)
-        w.exitSeat(p);
-        return;
-      }
-      case "liftBody": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "liftBody", 0.6)) return;
-        const sid = typeof data.sid === "string" ? data.sid : "";
-        w.tryLiftBody(p, sid);
-        return;
-      }
-      case "dropBody": {
-        if (!this.rateOk(client, "dropBody", 0.4)) return;
-        if (p.carryBody) w.dropBody(p);
-        return;
-      }
-      case "loadBody": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "loadBody", 0.5)) return;
-        w.loadBody(p);
-        return;
-      }
-      case "straps": {
-        if (w.phase === "results" || w.phase === "lobby") return;
-        if (!this.rateOk(client, "straps", 0.5)) return;
-        w.toggleStraps(p);
-        return;
-      }
-      case "ping3d": {
-        if (!this.rateOk(client, "ping3d", 1.2)) return;
-        if (typeof data.x !== "number" || typeof data.z !== "number") return;
-        const k = typeof data.kind === "string" ? data.kind : "ping";
-        const x = Math.max(-70, Math.min(34, data.x));
-        const z = Math.max(-26, Math.min(26, data.z));
-        w.pushMarker("ping", k, x, 1.2, z, p.sid);
-        this.broadcast("ev", { t: "ping3d", x, z, kind: k, by: p.sid });
-        return;
-      }
-      case "quick": {
-        if (!this.rateOk(client, "quick", 1.5)) return;
-        const idx = typeof data.i === "number" ? Math.round(data.i) : -1;
-        const msg = QUICK_MESSAGES[idx];
-        if (!msg) return;
-        w.pushMarker("quick", msg.label, p.body.x, 1.6, p.body.z, p.sid);
-        this.broadcast("ev", { t: "quick", msg: msg.label, sid: p.sid, x: p.body.x, z: p.body.z });
-        return;
-      }
-      default:
-        return;
-    }
   }
 
   override async onJoin(client: Client, options: Record<string, unknown> | undefined): Promise<void> {

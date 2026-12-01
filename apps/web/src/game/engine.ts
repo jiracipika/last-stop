@@ -1240,6 +1240,7 @@ export class Engine {
     const dt = Math.min(0.05, Math.max(0, frameSeconds));
     this.lastFrame = now;
     const t = now / 1000;
+    if (this.net.advanceLocal(Math.min(0.15, Math.max(0, frameSeconds)))) this.lastPatchAt = now;
     const st = this.net.state;
 
     this.fpsAcc += Math.max(0, frameSeconds);
@@ -1337,8 +1338,8 @@ export class Engine {
       const speed = this.predictor.speedFor(st, this.net.sid, fi);
       // gates the stop-slide (server parity): hauling cargo OR a body
       this.predictor.carrying = me.carrying || me.carryBody;
+      this.predictor.reconcile(me.x, me.z, me.inputSeq, st.now);
       this.predictor.step(dt, fi, speed);
-      this.predictor.reconcile(me.x, me.z, me.inputSeq);
       // hard contact with a wall/prop: the predictor reports how much velocity
       // the collision resolve stripped this tick — slam it as a soft thud
       this.bumpCd -= dt;
@@ -1363,8 +1364,8 @@ export class Engine {
     // back through PlayerState.inputSeq, and reconcile() compares the same
     // instant on both ends instead of racing past the ring's window.
     this.sendAcc += dt;
-    if (this.sendAcc >= 0.05) {
-      this.sendAcc = 0;
+    if (this.sendAcc + 1e-9 >= 0.05) {
+      this.sendAcc = Math.max(0, this.sendAcc - 0.05);
       this.sendSeq += 1;
       this.predictor.inputSeq = this.sendSeq;
       this.net.sendInput({

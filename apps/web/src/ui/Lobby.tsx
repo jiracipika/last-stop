@@ -109,20 +109,25 @@ export function LobbyOverlay({
             <span>
               Room code <b className="code">{hud.roomCode}</b>
             </span>
-            <button
-              className="btn small"
-              onClick={() => {
-                void navigator.clipboard?.writeText(inviteLink).then(
-                  () => {
-                    setCopied(true);
-                    window.setTimeout(() => setCopied(false), 1500);
-                  },
-                  () => undefined,
-                );
-              }}
-            >
-              {copied ? "Copied" : "Copy invite link"}
-            </button>
+            {navigator.clipboard ? (
+              <button
+                className="btn small"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(inviteLink).then(
+                    () => {
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 1500);
+                    },
+                    () => undefined,
+                  );
+                }}
+              >
+                {copied ? "Copied" : "Copy invite link"}
+              </button>
+            ) : (
+              <input aria-label="Invite link" readOnly value={inviteLink}
+                onFocus={(event) => event.currentTarget.select()} />
+            )}
           </div>
         )}
         <ul className="roster">
