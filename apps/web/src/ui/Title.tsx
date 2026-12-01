@@ -5,7 +5,7 @@ import { CrewOptions } from "./CrewOptions.js";
 import { matchmakingMessage } from "../net.js";
 import type { Prefs } from "../App.js";
 
-export type EnterMode = "create" | "join" | "solo";
+export type EnterMode = "create" | "join" | "solo" | "quick";
 
 // Invite links land here as /?code=CODE (legacy links used ?room=). Sanitize
 // hard: uppercase, keep A-Z0-9 only, cap at 5 (the room-code format).
@@ -77,12 +77,14 @@ export function TitleScreen({
           onChange={(color, hat) => savePrefs({ ...prefs, color, hat })} />
 
         <div className="title-actions">
-          <button className="btn primary" disabled={busy !== null} onClick={() => void go("solo")}>
+          <button className="btn primary" disabled={busy !== null} onClick={() => void go("quick")}>
+            {busy === "quick" ? "Finding crew…" : "Find a public crew"}
+          </button>
+          <button className="btn" disabled={busy !== null} onClick={() => void go("solo")}>
             {busy === "solo" ? "Connecting…" : "Solo run"}
           </button>
           <p className="title-mode-note">
-            Solo run: round after round on your own. Each cleared round banks its salvage, raises the
-            quota and moves you to the other site. One wipe ends the run.
+            Solo runs bank salvage between sites. Start a new shift below to invite your own crew.
           </p>
           <button className="btn" disabled={busy !== null} onClick={() => void go("create")}>
             {createLabel}

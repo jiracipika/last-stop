@@ -3,7 +3,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { Client } from "@colyseus/sdk";
 import { RoomState } from "@last-stop/shared";
-import { bootServer, sleep, type Harness } from "./helpers.js";
+import { bootServer, waitFor, sleep, type Harness } from "./helpers.js";
 
 let h: Harness;
 
@@ -16,6 +16,24 @@ afterAll(async () => {
 });
 
 describe("room codes", () => {
+  it("matches public crews together and skips a crew after departure", async () => {
+    const client = new Client(h.url);
+    const invite = await client.create("game", { code: "PRVAT" }, RoomState);
+    const quick = (code: string) => new Client(h.url).joinOrCreate("publicCrew", { code, quick: true }, RoomState);
+    const host = await quick("PUBAA");
+    const mate = await quick("PUBBB");
+    expect(host.roomId).toBe("LSPUBAA");
+    expect(mate.roomId).toBe(host.roomId);
+    host.send("act", { k: "ready" });
+    mate.send("act", { k: "ready" });
+    await waitFor("crew ready", () => host.state.players.size === 2 && [...host.state.players.values()].every(p => p.ready));
+    host.send("act", { k: "start" });
+    await waitFor("crew departed", () => host.state.phase !== "lobby");
+    const next = await quick("PUBCC");
+    expect(next.roomId).toBe("LSPUBCC");
+    await Promise.all([invite.leave(), host.leave(), mate.leave(), next.leave()]);
+  });
+
   it("rejects a duplicate code instead of creating two rooms with the same id", async () => {
     const a = new Client(h.url);
     const first = await a.create("game", { nick: "A", code: "ZZZZZ" }, RoomState);

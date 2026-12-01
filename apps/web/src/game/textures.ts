@@ -102,6 +102,7 @@ export interface Tex {
   concrete: THREE.CanvasTexture;
   vinyl: THREE.CanvasTexture;
   carpet: THREE.CanvasTexture;
+  upholstery: THREE.CanvasTexture;
   wood: THREE.CanvasTexture;
   corrugated: THREE.CanvasTexture;
   metalWorn: THREE.CanvasTexture;
@@ -262,6 +263,11 @@ export function buildTextures(): Tex {
         const even = (r + c) % 2 === 0;
         ctx.fillStyle = even ? PAL.creamDim : "#4d6a66";
         ctx.fillRect(c * t, r * t, t, t);
+        // Mineral chips are cast into individual linoleum squares.
+        for (let chip = 0; chip < 54; chip++) {
+          ctx.fillStyle = rnd() < 0.5 ? "rgba(248,239,202,.30)" : "rgba(42,55,52,.27)";
+          ctx.fillRect(c * t + rnd() * (t - 5), r * t + rnd() * (t - 2), 2 + rnd() * 3, 2);
+        }
         if (rnd() < 0.12) blob(ctx, c * t + t / 2, r * t + t / 2, t * 0.55, "#4a3f2c", 0.35);
         if (rnd() < 0.05) {
           ctx.fillStyle = "#14171c";
@@ -287,6 +293,20 @@ export function buildTextures(): Tex {
     const rnd = (ctx as CanvasRenderingContext2D & { rnd: () => number }).rnd;
     ctx.fillStyle = "#4a4348";
     ctx.fillRect(0, 0, s, s);
+    // Woven motel runner: overlapping diamonds repeat exactly at tile edges.
+    for (let y = -32; y <= s; y += 64) {
+      for (let x = -64; x <= s; x += 64) {
+        ctx.strokeStyle = "#786354";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + 32, y + 20);
+        ctx.lineTo(x + 64, y);
+        ctx.lineTo(x + 32, y - 20);
+        ctx.closePath();
+        ctx.stroke();
+      }
+    }
     speckle(ctx, rnd, s, 5200, "#5d555c", "#332e33");
     for (let i = 0; i < 5; i++) blob(ctx, rnd() * s, rnd() * s, s * (0.1 + rnd() * 0.18), "#2c2620", 0.35);
   }, 0xca4);
@@ -453,5 +473,6 @@ export function buildTextures(): Tex {
     return tex;
   };
 
-  return { asphalt, gravel, plaster, garageSteel, concrete, vinyl, carpet, wood, corrugated, metalWorn, vanPaint, junkerTeal, primerCar, rep, decal };
+  const upholstery = buildWorkwearTexture();
+  return { upholstery, asphalt, gravel, plaster, garageSteel, concrete, vinyl, carpet, wood, corrugated, metalWorn, vanPaint, junkerTeal, primerCar, rep, decal };
 }

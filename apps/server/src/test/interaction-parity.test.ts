@@ -73,3 +73,15 @@ it("a closed motel door blocks revive progress", () => {
   world.step(TICK_DT);
   expect(player.interactT).toBe(0);
 });
+
+it("keeps a doorway open until the last crew member clears it", () => {
+  const { world, player } = setup();
+  const mate = world.addPlayer("mate", "Mate", 1, false);
+  const door = DOORS.find(d => d.axis === "x")!;
+  Object.assign(player.body, { x: door.cx, z: door.cz + 1 });
+  Object.assign(mate.body, { x: door.cx, z: door.cz });
+  if (!world.doors.get(door.id)!.open) expect(world.toggleDoor(player, door.id)).toBe(true);
+  expect(world.toggleDoor(player, door.id)).toBe(false);
+  mate.body.z -= 1;
+  expect(world.toggleDoor(player, door.id)).toBe(true);
+});

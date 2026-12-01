@@ -4,6 +4,8 @@ Direction: **"A forgotten roadside motel at 2 a.m., seen by an underpaid recover
 Stylized industrial horror — chunky silhouettes, weathered surfaces, believable scale, warm van
 against a cold, increasingly uncomfortable motel.
 
+The motel pairs diamond-patterned carpet and bed runners with wood doors and brass-toned kick plates. Starlite uses chipped linoleum, painted steel service doors and a lettered concession menu. Both sites reuse a seeded weave for sedan upholstery.
+
 ## Palette tokens
 
 | Token | Hex | Use |

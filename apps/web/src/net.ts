@@ -93,6 +93,22 @@ export class Net {
     throw new Error("could not create room");
   }
 
+  async findCrew(nick: string, color: number, hat: number): Promise<string> {
+    this.setStatus("connecting");
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const options = { nick, color, hat, quick: true, code: Net.code() };
+        this.room = await this.client.joinOrCreate("publicCrew", options, RoomState) as unknown as Room<RoomState>;
+        this.afterConnect();
+        return this.room.roomId.slice(2);
+      } catch (error) {
+        if (attempt < 2 && /already exists|just departed|reservation|room is full/i.test(String(error))) continue;
+        this.setStatus("error", String(error));
+        throw error;
+      }
+    }
+  }
+
   async joinRoom(code: string, nick: string, color: number, hat = 0): Promise<void> {
     this.setStatus("connecting");
     try {

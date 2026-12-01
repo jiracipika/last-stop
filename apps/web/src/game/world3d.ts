@@ -252,7 +252,7 @@ export class World3D {
       this.tex.asphalt, this.tex.gravel, this.tex.plaster, this.tex.garageSteel,
       this.tex.concrete, this.tex.vinyl, this.tex.carpet, this.tex.wood,
       this.tex.corrugated, this.tex.metalWorn, this.tex.vanPaint,
-      this.tex.junkerTeal, this.tex.primerCar,
+      this.tex.junkerTeal, this.tex.primerCar, this.tex.upholstery,
     ];
     for (const t of kit) baseOf.set(t.source.uuid, t);
     const buckets = new Map<string, BakeBucket>();
@@ -597,20 +597,24 @@ export class World3D {
 
   // ------------------------------------------------------------------ doors
   private buildDoors(): void {
-    const doorMat = this.mat(this.tex.wood);
+    const driveIn = this.map.id === "drivein";
+    const doorMat = driveIn ? this.mat(this.tex.metalWorn, 0x759392) : this.mat(this.tex.wood);
+    const kickPlate = this.mat(this.tex.metalWorn, driveIn ? 0xd7d1b5 : 0xb39973);
     const brass = this.solid(0xb9975a);
     for (const def of this.map.doors) {
       const a = doorAabb(def);
       const width = def.w;
       const g = new THREE.Group();
-      const panel = this.box(width - 0.08, 2.15, 0.09, doorMat, (width - 0.08) / 2, 0, 0);
+      const side = def.reverseHinge ? -1 : 1;
+      const panel = this.box(width - 0.08, 2.15, 0.09, doorMat, side * (width - 0.08) / 2, 0, 0);
       g.add(panel);
-      g.add(this.box(0.06, 0.06, 0.16, brass, width - 0.24, 0.05, 0));
+      g.add(this.box(width - 0.16, 0.32, 0.10, kickPlate, side * (width - 0.08) / 2, -0.85, 0));
+      g.add(this.box(0.06, 0.06, 0.16, brass, side * (width - 0.24), 0.05, 0));
       if (def.axis === "x") {
-        g.position.set(a.x0, 1.08, def.cz);
+        g.position.set(def.reverseHinge ? a.x1 : a.x0, 1.08, def.cz);
         g.rotation.y = 0;
       } else {
-        g.position.set(def.cx, 1.08, a.z0);
+        g.position.set(def.cx, 1.08, def.reverseHinge ? a.z1 : a.z0);
         g.rotation.y = -Math.PI / 2;
       }
       this.group.add(g);
@@ -649,7 +653,7 @@ export class World3D {
   setDoor(idx: number, open: boolean, instant = false): void {
     const dv = this.doorViews[idx]!;
     dv.open = open;
-    const target = open ? -1.9 : 0;
+    const target = open ? (dv.def.reverseHinge ? 1.9 : -1.9) : 0;
     const closedYaw = dv.def.axis === "x" ? 0 : -Math.PI / 2;
     if (instant) dv.group.rotation.y = closedYaw + target;
     dv.group.userData.targetRot = closedYaw + target;
@@ -881,7 +885,7 @@ export class World3D {
     const paint = this.mat(this.tex.junkerTeal);
     const dark = this.solid(0x1a1d20);
     const trim = this.mat(this.tex.metalWorn, 0xc8c2b6);
-    const seat = this.solid(0x3d3a34);
+    const seat = this.mat(this.tex.upholstery, this.map.id === "drivein" ? 0x98654f : 0x63827d);
     const dash = this.solid(0x22262a);
     const glass = new THREE.MeshLambertMaterial({ color: 0x26323e, transparent: true, opacity: 0.35 });
     this.disposables.push({ mat: glass });
@@ -952,7 +956,7 @@ export class World3D {
     const paint = this.mat(this.tex.primerCar);
     const dark = this.solid(0x1a1d20);
     const trim = this.mat(this.tex.metalWorn, 0xc8c2b6);
-    const seat = this.solid(0x3d3a34);
+    const seat = this.mat(this.tex.upholstery, this.map.id === "drivein" ? 0x98654f : 0x63827d);
     const dash = this.solid(0x22262a);
     const glass = new THREE.MeshLambertMaterial({ color: 0x26323e, transparent: true, opacity: 0.35 });
     this.disposables.push({ mat: glass });
@@ -1348,8 +1352,10 @@ export class World3D {
       if (!stripped) {
         this.group.add(this.sbox(2.2, 0.22, 1.0, this.solid(0x8d8578), cx + 0.05, 0.4, cz));
         this.group.add(this.sbox(0.5, 0.14, 0.7, this.solid(0xc8c2b0), cx - 0.75, 0.55, cz));
+        // Folded runner across the foot of the bed.
+        this.group.add(this.sbox(0.48, 0.045, 1.04, this.mat(this.tex.carpet), cx + 0.82, 0.635, cz));
         // slept-in lump
-        this.group.add(this.sbox(1.2, 0.16, 0.8, this.solid(0x746c60), cx + 0.45, 0.53, cz));
+        this.group.add(this.sbox(1.2, 0.16, 0.8, this.mat(this.tex.upholstery, 0x937566), cx + 0.45, 0.53, cz));
       }
     };
     // R1: intact bed + nightstand
@@ -1439,7 +1445,11 @@ export class World3D {
     for (const ox of [-0.15, 0.15]) this.group.add(this.sbox(0.08, 0.2, 0.08, dark, 2.4 + ox, 1.0, -10.12));
     // menu board behind the counter
     this.group.add(this.sbox(3.4, 1.0, 0.06, this.solid(0x22262c), 1.0, 2.35, -15.78));
-    for (let i = 0; i < 5; i++) this.group.add(this.sbox(2.6, 0.05, 0.02, this.basic(0xd8d2c0), 1.0, 2.0 + i * 0.18, -15.74));
+    this.textPanel([
+      { text: "STARLITE  •  SNACK BAR", color: "#eab777", fy: 0.23, fh: 0.22 },
+      { text: "BUTTER POPCORN     75¢", color: "#dad2b6", fy: 0.54, fh: 0.16 },
+      { text: "CHERRY SODA        50¢", color: "#dad2b6", fy: 0.79, fh: 0.16 },
+    ], 3.25, 0.92, 1, 2.35, -15.74);
     // KITCHEN: steel prep tables, a tall fridge, a stack of trays
     this.group.add(this.sbox(2.6, 0.08, 0.8, steel, 8.8, 0.92, -15.2));
     this.group.add(this.sbox(2.5, 0.86, 0.7, this.mat(this.tex.metalWorn, 0x6a6258), 8.8, 0.43, -15.2));

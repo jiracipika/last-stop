@@ -33,7 +33,8 @@ export function Hud({
     : hud.phase === "escape"
     ? (hud.seat > 0 ? "Head west. Bring everyone home." : "Return to the van. Time to leave.")
     : !hud.partInstalled && quotaMet ? "Find the distributor cap. Repair the van."
-    : hud.partInstalled ? "Load the van to meet your salvage quota."
+    : hud.partInstalled && quotaMet ? "Job complete. Regroup at the van."
+    : hud.partInstalled ? `Load another $${Math.max(0, hud.quota - hud.salvage)} of salvage.`
     : "Recover valuables. Find the distributor cap.";
   const threat = hud.enemyDist < 12 && !hud.dead && !hud.downed
     ? hud.enemyAi === 3 ? "STRIKE INCOMING · back away"

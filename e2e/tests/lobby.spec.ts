@@ -108,3 +108,16 @@ test("matchmaking explains a missing room and lets the player retry after a gate
   await start.click();
   await expect(page.locator(".invite .code")).toBeVisible({ timeout: 15000 });
 });
+
+test("two players find the same public crew from the title screen", async ({ browser, page }) => {
+  await gotoTitle(page);
+  await page.getByRole("button", { name: "Find a public crew" }).click();
+  const invite = page.locator(".invite .code");
+  await expect(invite).toHaveText(/^[A-Z0-9]{5}$/);
+  const mate = await browser.newPage();
+  await gotoTitle(mate);
+  await mate.getByRole("button", { name: "Find a public crew" }).click();
+  await expect(mate.locator(".invite .code")).toHaveText((await invite.innerText()).trim());
+  await expect(page.locator(".roster li:not(.empty)")).toHaveCount(2);
+  await mate.close();
+});

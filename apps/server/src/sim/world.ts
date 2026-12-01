@@ -1237,6 +1237,10 @@ export class World {
     if (dist2d(p.body.x, p.body.z, cx, cz) > PLAYER.INTERACT_RANGE + 0.4) return false;
     if (p.downed || p.dead || p.hidden || p.seat) return false;
     if (!this.losWallsOnly(p.body.x, p.body.z, cx, cz, doorId)) return false;
+    if (d.open && [...this.players.values()].some((other) =>
+      !other.dead && !other.seat && !other.hidden &&
+      circleVsAabb(other.body.x, other.body.z, PLAYER.RADIUS, a).hit
+    )) return false;
     d.open = !d.open;
     const ds = this.state.doors.get(doorId);
     if (ds) ds.open = d.open;
