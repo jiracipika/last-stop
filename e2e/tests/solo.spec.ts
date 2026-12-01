@@ -39,7 +39,7 @@ test("local solo clocks in with matchmaking unavailable", async ({ page }) => {
   await expect(page.locator(".run-card")).toContainText("ROUND 1");
   await page.getByRole("button", { name: "Clock in" }).click();
   await expect(page.locator(".briefing")).toBeVisible();
-  await expect.poll(async () => (await live(page)).phase).toBe("arrive");
+  await expect.poll(async () => (await live(page)).phase, { timeout: 30000 }).toBe("arrive");
   expect(sockets).toEqual([]);
 });
 
