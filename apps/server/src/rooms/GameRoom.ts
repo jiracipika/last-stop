@@ -40,7 +40,7 @@ export class GameRoom extends Room {
     this.world = new World(typeof _options.map === "string" ? _options.map : undefined);
     // SOLO RUN: one player chaining rounds. The room is sealed to its owner —
     // a second seat is refused by maxClients, so nobody can wander into a run.
-    if (_options.solo === true) {
+    if (this.roomName !== "publicCrew" && _options.solo === true) {
       this.maxClients = 1;
       this.world.soloRun = true;
     }
@@ -165,6 +165,7 @@ export class GameRoom extends Room {
         const all = [...w.players.values()];
         // a solo run clocks in without the ready-up dance (there is nobody to wait for)
         if (!w.soloRun && !all.every((o) => o.connected && o.ready)) return;
+        if (this.roomName === "publicCrew") void this.setPrivate(true);
         w.startMission();
         return;
       }
@@ -173,7 +174,10 @@ export class GameRoom extends Room {
         if (!this.rateOk(client, "replay", 3)) return;
         // solo: a cleared round rolls into the next one; a finished run (or a
         // co-op shift) drops back at the gas stop
-        if (!w.nextRound()) w.returnToLobby();
+        if (!w.nextRound()) {
+          w.returnToLobby();
+          if (this.roomName === "publicCrew") void this.setPrivate(false);
+        }
         return;
       }
       case "lobby": {
@@ -335,6 +339,7 @@ export class GameRoom extends Room {
 
   override async onJoin(client: Client, options: Record<string, unknown> | undefined): Promise<void> {
     const w = this.world;
+    if (options?.quick && w.phase !== "lobby") throw new Error("Crew just departed");
     // seats: connected players + players inside the reconnect grace window
     const seated = [...w.players.values()].length;
     if (seated >= this.maxClients) {

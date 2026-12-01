@@ -27,7 +27,7 @@ export async function bootServer(): Promise<Harness> {
   const httpServer = http.createServer(app);
   const server = defineServer({
     transport: new WebSocketTransport({ server: httpServer }),
-    rooms: { game: defineRoom(GameRoom) },
+    rooms: { publicCrew: defineRoom(GameRoom), game: defineRoom(GameRoom) },
   });
   await server.listen(0, "127.0.0.1");
   const port = (httpServer.address() as { port: number }).port;

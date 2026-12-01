@@ -36,6 +36,8 @@ export interface DoorDef {
   cz: number;
   w: number;
   startOpen: boolean;
+  /** Hang the leaf at the positive end of its wall opening. */
+  reverseHinge?: boolean;
 }
 
 export interface NavNode {
@@ -382,9 +384,9 @@ const MOTEL_WALLS: WallDef[] = [
 const MOTEL_DOORS: DoorDef[] = [
   // Front row room doors (face the walkway)
   { id: "d_r1", axis: "x", cx: -18.5, cz: -8, w: DW, startOpen: false },
-  { id: "d_r2", axis: "x", cx: -11.5, cz: -8, w: DW, startOpen: false },
+  { id: "d_r2", reverseHinge: true, axis: "x", cx: -11.5, cz: -8, w: DW, startOpen: false },
   { id: "d_r3", axis: "x", cx: -4.5, cz: -8, w: DW, startOpen: false },
-  { id: "d_r4", axis: "x", cx: 2, cz: -8, w: DW, startOpen: false },
+  { id: "d_r4", reverseHinge: true, axis: "x", cx: 2, cz: -8, w: DW, startOpen: false },
   { id: "d_entry", axis: "x", cx: 7.5, cz: -8, w: DW, startOpen: true },
   // Front rooms' back doors into the corridor
   { id: "b_r1", axis: "x", cx: -18.5, cz: -15, w: DW, startOpen: false },

@@ -136,7 +136,7 @@ export const DRIVEIN: MapInput = {
   ],
   doors: [
     { id: "d_snack", axis: "x", cx: 1, cz: -8, w: DW, startOpen: true },
-    { id: "d_kit", axis: "x", cx: 7.5, cz: -8, w: 1.4, startOpen: false },
+    { id: "d_kit", reverseHinge: true, axis: "x", cx: 7.5, cz: -8, w: 1.4, startOpen: false },
     { id: "d_sto", axis: "x", cx: 14.5, cz: -8, w: DW, startOpen: false },
     { id: "b_snack", axis: "x", cx: 1, cz: -16, w: DW, startOpen: false },
     { id: "b_kit", axis: "x", cx: 7.5, cz: -16, w: DW, startOpen: false },

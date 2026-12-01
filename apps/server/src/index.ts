@@ -19,6 +19,7 @@ const gameServer = defineServer({
     });
   },
   rooms: {
+    publicCrew: defineRoom(GameRoom),
     game: defineRoom(GameRoom),
   },
 });
