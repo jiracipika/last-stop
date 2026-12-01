@@ -26,6 +26,9 @@ export interface Prefs {
   captions: boolean;
   reduceFlash: boolean;
   colorblind: boolean;
+  /** Set once the player has read (or closed) a how-a-shift-works panel —
+   *  drives whether the title + crew room open their beginner briefing. */
+  seenHowto: boolean;
 }
 
 /** Extra room-create options (site pick + the test server's knobs). */
@@ -48,6 +51,7 @@ const DEFAULT_PREFS: Prefs = {
   captions: false,
   reduceFlash: false,
   colorblind: false,
+  seenHowto: false,
 };
 
 function loadPrefs(): Prefs {
@@ -174,6 +178,19 @@ export function App(): React.ReactElement {
     if (canvasRef.current && document.pointerLockElement === canvasRef.current) document.exitPointerLock();
   }, [hud.phase]);
 
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine || screen !== "game") return;
+    engine.inputPaused = paused;
+    if (paused) engine.input.clear();
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && engine.input.lockDenied && !engine.input.locked &&
+          hud.phase !== "lobby" && hud.phase !== "results") setPaused(true);
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [screen, paused, hud.phase]);
+
   // clicks on canvas re-lock (unless overlays open)
   const onCanvasClick = useCallback(() => {
     const phase = net.state?.phase ?? "lobby";
@@ -289,11 +306,17 @@ export function App(): React.ReactElement {
           {paused && hud.phase !== "lobby" && hud.phase !== "results" && (
             <PauseOverlay prefs={prefs} savePrefs={savePrefs} onResume={resume} onLeave={leaveRoom} engine={engineRef.current} />
           )}
-          {!hud.locked && !paused && (hud.phase === "scavenge" || hud.phase === "escape" || hud.phase === "briefing" || hud.phase === "arrive") && (
-            <button className="click-catch" onClick={onCanvasClick}>
-              <span>Click to take control</span>
-            </button>
-          )}
+          {!hud.locked && !paused && (hud.phase === "scavenge" || hud.phase === "escape" || hud.phase === "briefing" || hud.phase === "arrive") &&
+            (hud.lockDenied ? (
+              // the browser refuses pointer lock (headless, sandboxed iframe,
+              // kiosk): don't park a full-screen click target over the game —
+              // keyboard play still works, only mouse look is unavailable
+              <div className="lock-hint">Mouse look unavailable here — keyboard controls still work</div>
+            ) : (
+              <button className="click-catch" onClick={onCanvasClick}>
+                <span>Click to take control</span>
+              </button>
+            ))}
         </>
       )}
       <div className="toasts">

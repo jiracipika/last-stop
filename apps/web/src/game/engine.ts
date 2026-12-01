@@ -181,6 +181,7 @@ export class Engine {
   /** Wired by App: drops the title back to its static backdrop if the
    *  attract loop ever throws, so a broken menu never blocks joining. */
   onAttractFail: (() => void) | null = null;
+  inputPaused = false;
   private inputInstance: InputManager | null = null;
   /**
    * Input listeners attach on first need, not at construction: at the title
@@ -189,9 +190,13 @@ export class Engine {
    */
   get input(): InputManager {
     if (!this.inputInstance) {
-      this.inputInstance = new InputManager(this.renderer.domElement);
+      this.inputInstance = new InputManager(this.renderer.domElement, () => {
+        const phase = this.net.state?.phase;
+        return !this.inputPaused && !!phase && phase !== "lobby" && phase !== "results";
+      });
       this.inputInstance.sensitivity = this.settings.sensitivity;
       this.inputInstance.onAction = (a) => this.onAction(a);
+      this.inputInstance.onLockDenied = () => this.store.set({ lockDenied: true });
       this.inputInstance.onClear = () => {
         this.heldTarget = null;
         this.store.set({ progress: 0, progressKind: "" });
@@ -2000,6 +2005,7 @@ export class Engine {
       exitBlock,
       carryBodyNick: me.carryBody ? st.players.get(me.carryBody)?.nick ?? "" : "",
       locked: this.input.locked,
+      lockDenied: this.input.lockDenied,
       fps: this.fpsN > 0 ? Math.round(this.fpsN / Math.max(0.001, this.fpsAcc)) : 0,
       leaveWarn: this.store.state.leaveWarn,
     });

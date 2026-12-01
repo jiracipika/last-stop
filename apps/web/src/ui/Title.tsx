@@ -106,8 +106,24 @@ export function TitleScreen({
           {error && <p role="alert" className="title-connect-error">{error}</p>}
         </div>
 
-        <details className="title-controls">
-          <summary>Controls</summary>
+        {/* First visit: the job briefing opens with the controls so nobody
+            joins blind; returning players get the collapsed short form. */}
+        <details
+          className="title-controls"
+          open={!prefs.seenHowto}
+          onToggle={(e) => {
+            if (!(e.currentTarget as HTMLDetailsElement).open && !prefs.seenHowto) {
+              savePrefs({ ...prefs, seenHowto: true });
+            }
+          }}
+        >
+          <summary>{prefs.seenHowto ? "Controls" : "First night? Here's the job"}</summary>
+          <ol className="howto-steps">
+            <li>Find a public crew, invite friends with a room code, or clock in solo. Drive through three gates to reach the site.</li>
+            <li>Grab salvage from the site until you hit quota — the van is your stash.</li>
+            <li>Find the distributor cap so the van can start again.</li>
+            <li>All aboard, drive west. The van waits for the exit driver — nobody gets left.</li>
+          </ol>
           <div className="controls-hint">
             <span><b>WASD</b> Move or drive · <b>Mouse</b> Look · <b>Shift</b> Sprint</span>
             <span><b>E</b> Interact or stow · <b>LMB</b> Carry · <b>G</b> Drop</span>
