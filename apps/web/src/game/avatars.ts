@@ -48,6 +48,7 @@ export class AvatarView {
   private readonly body = new THREE.Group();
   private readonly head = new THREE.Group();
   private readonly arms = [new THREE.Group(), new THREE.Group()];
+  private readonly skates: THREE.Group[] = [];
   private readonly wheelKit = new THREE.Group();
   private readonly legs = [new THREE.Group(), new THREE.Group()];
   private readonly flashlight = new THREE.SpotLight(0xfff2cc, 0, 16, 0.42, 0.5, 1.2);
@@ -87,13 +88,32 @@ export class AvatarView {
     box(this.body, trim, 0.18, -0.27, -0.20, 0.12, 0.24, 0.11);
     box(this.body, trim, 0.18, -0.08, -0.20, 0.018, 0.2, 0.018);
 
-    const face = mesh(this.head, new THREE.SphereGeometry(0.2, 9, 7), skin, 0, 0, 0);
+    // Quilted rescue pack, reflective yoke and a rolled blanket across the top.
+    box(this.body, pants, 0, 0.035, -0.248, 0.39, 0.44, 0.17);
+    box(this.body, suit, 0, -0.055, -0.337, 0.32, 0.17, 0.05);
+    box(this.body, strip, 0, 0.058, -0.339, 0.33, 0.045, 0.02);
+    mesh(this.body, new THREE.CylinderGeometry(0.084, 0.084, 0.47, 10), suit,
+      0, 0.265, -0.235).rotation.z = Math.PI / 2;
+    for (const side of [-1, 1]) {
+      box(this.body, trim, side * 0.136, 0.265, -0.235, 0.037, 0.17, 0.17);
+    }
+    const face = mesh(this.head, new THREE.SphereGeometry(0.205, 16, 12), skin, 0, 0, 0);
     face.scale.set(0.91, 1.03, 0.86);
     box(this.head, skin, 0, -0.035, 0.166, 0.056, 0.071, 0.058);
     for (const side of [-1, 1]) {
-      box(this.head, trim, side * 0.07, 0.03, 0.159, 0.032, 0.034, 0.026);
+      mesh(this.head, new THREE.SphereGeometry(0.041, 8, 6), skin, side * 0.182, -0.013, -0.005);
+      const lens = mesh(this.head, new THREE.SphereGeometry(0.076, 10, 8), trim, side * 0.078, 0.02, 0.15);
+      lens.scale.set(1.05, 0.79, 0.52);
+      box(this.head, strip, side * 0.078, 0.037, 0.188, 0.061, 0.011, 0.008).rotation.z = 0.22;
+      box(this.head, trim, side * 0.166, 0.023, 0.045, 0.025, 0.034, 0.176);
     }
-    if (hat === 0 || hat === 1 || hat === 2 || hat === 4) {
+    box(this.head, trim, 0, 0.022, 0.175, 0.05, 0.022, 0.024);
+    box(this.head, trim, 0, -0.091, 0.155, 0.061, 0.012, 0.012);
+    if (hat === 4 || hat === 3) {
+      const hair = mesh(this.head, new THREE.SphereGeometry(0.208, 12, 8), cloth(0x392922), 0, 0.088, -0.057);
+      hair.scale.set(0.96, 0.72, 0.96);
+    }
+    if (hat === 0 || hat === 1 || hat === 2) {
       const radius = hat === 1 ? 0.245 : 0.202;
       mesh(this.head, new THREE.SphereGeometry(radius, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2), hatMat, 0, 0.1, -0.015);
       if (hat === 0) box(this.head, hatMat, 0, 0.112, 0.18, 0.31, 0.033, 0.20);
@@ -119,12 +139,18 @@ export class AvatarView {
 
       const leg = this.legs[i]!;
       if (gear) {
-        const offset = gear === 2 ? 0.21 : 0.082;
-        if (gear === 2 && i === 0) box(wheelKit, hatMat, 0, 0.105, 0, 0.57, 0.045, 0.32);
+        const mount = gear === 1 ? new THREE.Group() : wheelKit;
+        if (gear === 1) {
+          leg.add(mount);
+          this.skates.push(mount);
+          mount.position.set(0, -0.825, 0.055);
+        } else if (i === 0) {
+          box(wheelKit, suit, 0, 0.105, 0, 0.57, 0.045, 0.32);
+          box(wheelKit, trim, 0, 0.13, 0, 0.55, 0.01, 0.30);
+        }
         for (const z of [-0.11, 0.11]) {
-          const x = gear === 2 ? side * offset : side * 0.145;
-          mesh(wheelKit, new THREE.CylinderGeometry(0.055, 0.055, gear === 2 ? 0.075 : 0.16, 10),
-            hatMat, x, 0.055, z).rotation.z = Math.PI / 2;
+          mesh(mount, new THREE.CylinderGeometry(0.055, 0.055, gear === 2 ? 0.075 : 0.16, 10),
+            strip, gear === 2 ? side * 0.21 : 0, gear === 2 ? 0.055 : 0, z).rotation.z = Math.PI / 2;
         }
       }
       leg.position.set(side * 0.145, 0.77, 0);
@@ -173,6 +199,7 @@ export class AvatarView {
     const carrying = !!(p.carrying || p.carryBody);
     const rolling = this.gear > 0 && !carrying && !seated && !fallen;
     this.wheelKit.visible = rolling;
+    for (const skate of this.skates) skate.visible = rolling;
     const movingSpeed = moved < 1.3 && !seated && !fallen ? Math.min(PLAYER.SPRINT, moved / Math.max(dt, 1e-3)) : 0;
     this.speed += (movingSpeed - this.speed) * Math.min(1, 8 * dt);
     const moving = this.speed > 0.4 && !seated && !fallen;

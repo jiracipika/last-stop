@@ -1670,6 +1670,23 @@ export class World3D {
   }
 
   private buildSky(): void {
+    // A single unlit dome keeps the horizon distinct from the silhouettes below.
+    const dome = new THREE.SphereGeometry(195, 40, 24);
+    const horizon = new THREE.Color(this.map.id === "drivein" ? 0x55425a : 0x30475d);
+    const zenith = new THREE.Color(0x060917);
+    const colors = [];
+    const vertices = dome.getAttribute("position");
+    for (let i = 0; i < vertices.count; i++) {
+      const height = Math.max(0, vertices.getY(i) / 195);
+      const color = horizon.clone().lerp(zenith, 1 - Math.exp(-5 * height));
+      colors.push(color.r, color.g, color.b);
+    }
+    dome.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    const sky = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false });
+    const backdrop = new THREE.Mesh(dome, sky);
+    backdrop.renderOrder = -10;
+    this.group.add(backdrop);
+    this.disposables.push({ geo: dome, mat: sky });
     const starGeo = new THREE.BufferGeometry();
     const positions: number[] = [];
     const rnd = mulberry32(0x5151a);
@@ -1680,12 +1697,28 @@ export class World3D {
       positions.push(r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi) + 10, r * Math.sin(phi) * Math.sin(theta));
     }
     starGeo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xbfd0e8, size: 0.55, sizeAttenuation: true }));
+    const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xbfd0e8, fog: false, size: 0.39, sizeAttenuation: true }));
     this.group.add(stars);
     this.disposables.push({ geo: starGeo, mat: stars.material as THREE.Material });
     const moon = new THREE.Mesh(new THREE.SphereGeometry(4, 12, 12), this.basic(0xdfe8f5));
     moon.position.set(60, 70, -110);
+    moon.material.fog = false;
     this.group.add(moon);
+    this.disposables.push({ geo: moon.geometry });
+    const haloMap = this.tex.decal(128, (ctx) => {
+      const glow = ctx.createRadialGradient(64, 64, 5, 64, 64, 64);
+      glow.addColorStop(0, "rgba(179,213,255,0.38)");
+      glow.addColorStop(0.35, "rgba(137,180,230,0.09)");
+      glow.addColorStop(1, "rgba(102,153,232,0)");
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, 128, 128);
+    });
+    const haloMat = new THREE.SpriteMaterial({ map: haloMap, fog: false, depthWrite: false, blending: THREE.AdditiveBlending });
+    const halo = new THREE.Sprite(haloMat);
+    halo.position.copy(moon.position);
+    halo.scale.setScalar(49);
+    this.group.add(halo);
+    this.disposables.push({ tex: haloMap, mat: haloMat });
   }
 
   // ------------------------------------------------------------------ storm

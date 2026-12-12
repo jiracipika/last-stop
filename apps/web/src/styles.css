@@ -1681,8 +1681,11 @@ input:focus-visible {
 @media (max-width: 960px) {
   .lobby {
     flex-direction: column;
+    justify-content: flex-start;
     overflow-y: auto;
   }
+  .lobby-panel { flex: none; }
+  .lobby-panel.gas-stop { order: 1; margin-right: 0; }
 }
 
 /* ---- pause: sectioned ---- */
@@ -2254,3 +2257,8 @@ input:focus-visible {
   pointer-events: none;
   z-index: 5;
 }
+
+.invite:has(.lan-address) { flex-wrap: wrap; }
+.lan-address { flex-basis: 100%; overflow-wrap: anywhere; color: #c4d5d8; }
+.lan-address strong { color: #ffc778; user-select: all; }
+.invite select, .invite input { max-width: 100%; background: #12202a; color: #ffe0a0; padding: 6px; }

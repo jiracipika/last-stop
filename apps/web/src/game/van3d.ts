@@ -20,6 +20,7 @@ export class VanView {
   private pools: THREE.Mesh[] = [];
   private wheels: THREE.Mesh[] = [];
   private steers: THREE.Group[] = [];
+  private steeringWheel = new THREE.Group();
   private steer = 0;
   private lastYaw = 0;
   private cargoGroup = new THREE.Group();
@@ -84,7 +85,7 @@ export class VanView {
       this.group.add(dial);
     }
     box(0.08, 0.08, 0.32, dark, driverX, 1.36, 1.65);
-    const wheel = new THREE.Group();
+    const wheel = this.steeringWheel;
     wheel.name = "van-steering-wheel";
     wheel.position.set(driverX, 1.44, 1.59);
     wheel.rotation.x = -0.42;
@@ -289,6 +290,7 @@ export class VanView {
     const wantSteer = dt > 1e-4 ? Math.max(-0.5, Math.min(0.5, (dYaw / dt) * 0.5 * Math.sign(speed || 1))) : this.steer;
     this.steer += (wantSteer - this.steer) * Math.min(1, 10 * dt);
     for (const p of this.steers) p.rotation.y = this.steer;
+    this.steeringWheel.rotation.z = this.steer * 2.4;
     const doorTarget = doorsOpen ? VAN.REAR_SWING : 0;
     const ease = 1 - Math.exp(-10 * dt);
     this.doorL.rotation.y += (doorTarget - this.doorL.rotation.y) * ease;
@@ -309,7 +311,7 @@ export class VanView {
     for (const p of this.pools) p.visible = lights;
     this.beaconMat.color.set(lights ? PAL.tungsten : "#4a3418");
     // wheel spin
-    for (const w of this.wheels) w.rotateY(speed * dt / 0.42);
+    for (const w of this.wheels) w.rotateY(-speed * dt / 0.42);
   }
 
   dispose(): void {

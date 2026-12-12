@@ -126,7 +126,7 @@ export class CartView {
   update(x: number, z: number, yaw: number, speed: number, dt = 1 / 60, t = 0): void {
     this.group.position.set(x, 0, z);
     this.group.rotation.y = yaw;
-    for (const w of this.wheels) w.rotateY((speed * dt) / 0.3);
+    for (const w of this.wheels) w.rotateY(-(speed * dt) / 0.3);
     // headlight glows while under way (always-on lot cart)
     this.headMat.color.setHex(Math.abs(speed) > 0.2 ? 0xffeeaa : 0x2e2a20);
     // the beacon blinks slow while parked, quick while under way

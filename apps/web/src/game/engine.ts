@@ -115,8 +115,9 @@ function buildCourseGates(course: MapDef["course"]): THREE.Group {
     };
     const bar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 5.4), barMat);
     bar.position.set(x, 2.55, z);
-    const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.7), flagMat);
-    flag.position.set(x, 2.05, z - 0.12);
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.46), flagMat);
+    flag.rotation.y = Math.PI / 2;
+    flag.position.set(x, 2.24, z - 0.12);
     g.add(post(z - 2.7), post(z + 2.7), bar, flag);
     return g;
   };
@@ -1467,6 +1468,8 @@ export class Engine {
         view.group.position.set(it.x, it.y, it.z);
         this.scene.add(view.group);
       }
+      // A dropped pack item can reappear across the map from its last visible pose.
+      if (!view.group.visible) view.group.position.set(it.x, it.y, it.z);
       const highlighted = (this.target?.kind === "item" || this.target?.kind === "itemHands") && this.target.id === id;
       let showX: number;
       let showZ: number;
