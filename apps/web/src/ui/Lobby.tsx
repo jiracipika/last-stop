@@ -23,6 +23,19 @@ export function LobbyOverlay({
   savePrefs: (prefs: Prefs) => void;
   onLeave: () => void;
 }): React.ReactElement {
+  const localHost = import.meta.env.MODE === "selfhost" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  const [addresses, setAddresses] = useState<string[]>([]);
+  const [selected, setSelected] = useState("");
+  React.useEffect(() => {
+    if (!localHost) return;
+    const controller = new AbortController();
+    fetch("/lan-addresses", { signal: controller.signal })
+      .then(response => response.json())
+      .then(setAddresses)
+      .catch(() => { /* The room code and manual address fallback remain available. */ });
+    return () => controller.abort();
+  }, [localHost]);
   const [copied, setCopied] = useState(false);
   const [outfit, setOutfit] = useState<{ nick: string; color: number; hat: number } | null>(null);
   const st = net.state;
@@ -49,7 +62,8 @@ export function LobbyOverlay({
   const canPickSite = !!me?.host && connected && st.phase === "lobby";
 
   // /?code= pre-fills the title screen's join field (Title.inviteCodeFromUrl)
-  const inviteLink = `${location.origin}${location.pathname}?code=${hud.roomCode}`;
+  const origin = localHost ? selected || addresses[0] : location.origin;
+  const inviteLink = `${origin}${location.pathname}?code=${hud.roomCode}`;
 
   const switchSite = (): void => {
     const idx = MAP_IDS.indexOf(st.nextMapId as (typeof MAP_IDS)[number]);
@@ -109,7 +123,17 @@ export function LobbyOverlay({
             <span>
               Room code <b className="code">{hud.roomCode}</b>
             </span>
-            {navigator.clipboard ? (
+            {localHost && addresses.length > 1 && (
+              <select aria-label="Wi-Fi address" value={origin} onChange={event => setSelected(event.target.value)}>
+                {addresses.map(address => <option key={address}>{address}</option>)}
+              </select>
+            )}
+            {import.meta.env.MODE === "selfhost" && origin && (
+              <span className="lan-address">On the same Wi-Fi, open <strong>{origin}</strong> and enter the code.</span>
+            )}
+            {!origin ? (
+              <span>On the same Wi-Fi, open this computer’s Wi-Fi IP on port {location.port} and enter the code.</span>
+            ) : navigator.clipboard ? (
               <button
                 className="btn small"
                 onClick={() => {

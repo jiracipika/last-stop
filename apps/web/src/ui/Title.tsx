@@ -29,7 +29,8 @@ export function TitleScreen({
   const [error, setError] = useState("");
   const joinInputRef = useRef<HTMLInputElement | null>(null);
   const prefilled = code !== "";
-  const createLabel = busy === "create" ? "Connecting…" : "Start a new shift";
+  const lan = import.meta.env.MODE === "selfhost";
+  const createLabel = busy === "create" ? "Connecting…" : lan ? "Host a Wi-Fi game" : "Start a new shift";
 
   // An invite-link code focuses the join field so the friend only adds a name.
   useEffect(() => {
@@ -80,7 +81,7 @@ export function TitleScreen({
 
         <div className="title-actions">
           <button className="btn primary" disabled={busy !== null} onClick={() => void go("quick")}>
-            {busy === "quick" ? "Finding crew…" : "Find a public crew"}
+            {busy === "quick" ? "Finding crew…" : lan ? "Find a local crew" : "Find a public crew"}
           </button>
           <button className="btn" disabled={busy !== null} onClick={() => void go("localSolo")}>
             {busy === "localSolo" ? "Loading…" : "Play solo locally"}
@@ -111,9 +112,9 @@ export function TitleScreen({
               {busy === "solo" ? "Connecting…" : "Solo run (online)"}
             </button>
             <p className="title-mode-note">
-              <a href="https://github.com/jiracipika/last-stop#host-a-crew-on-your-computer" target="_blank" rel="noreferrer">
+              {lan ? "Keep the host computer running. Friends join from its Wi-Fi address." : <>To host over Wi-Fi, run pnpm host on one computer. <a href="https://github.com/jiracipika/last-stop#host-a-crew-on-your-computer" target="_blank" rel="noreferrer">
                 Set up a crew server on your computer
-              </a>
+              </a></>}
             </p>
           </details>
           {error && <p role="alert" className="title-connect-error">{error}</p>}

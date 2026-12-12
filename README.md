@@ -39,11 +39,10 @@ pnpm install
 pnpm host
 ```
 
-Open <http://localhost:2567> and choose **Start a new shift**. The game page and
+Open <http://localhost:2567> and choose **Host a Wi-Fi game**. The lobby lists private network addresses. Pick the one matching your Wi-Fi adapter if several appear. The game page and
 the room server share the same address. Keep the terminal open during the session.
 On the same network, friends open `http://<host LAN IP>:2567` and enter your room
-code. If you copy an invite, open the game through your LAN IP first so the link
-contains an address friends can reach. For friends outside your network, use a
+code. The host lobby builds the invite link using that address. Friends open the link and select **Join crew**. Allow the game through the host firewall on the private network if prompted. Guest Wi-Fi with client isolation blocks direct connections. For friends outside your network, use a
 reachable HTTPS address with WebSocket support or a private VPN shared by the crew.
 
 For a single-player run, choose **Play solo locally** on the title screen. Once the

@@ -18,9 +18,10 @@ export class EnemyView {
   private pool: THREE.Mesh;
   private poolMat: THREE.MeshBasicMaterial;
   private sway = 0;
+  private readonly keys = new THREE.Group();
 
   constructor(fabric: THREE.Texture) {
-    const coatMat = new THREE.MeshLambertMaterial({ color: 0x5c6664, map: fabric });
+    const coatMat = new THREE.MeshLambertMaterial({ color: 0x385051, map: fabric });
     const trimMat = new THREE.MeshLambertMaterial({ color: 0x282d2e });
     const patchMat = new THREE.MeshLambertMaterial({ color: 0x827354, map: fabric });
     const brass = new THREE.MeshLambertMaterial({ color: 0x916742 });
@@ -50,6 +51,16 @@ export class EnemyView {
     box(this.coat, patchMat, 0.19, -0.42, 0.17, 0.18, 0.24, 0.035).rotation.z = -0.17;
     box(this.coat, brass, -0.18, 0.36, 0.258, 0.12, 0.075, 0.025);
 
+    // A rain cape hangs over the shoulders. The night clerk still carries the room keys.
+    const cape = mesh(this.coat, new THREE.CylinderGeometry(0.26, 0.56, 0.34, 12), coatMat, 0, 0.57, -0.05);
+    cape.scale.z = 0.71;
+    this.coat.add(this.keys);
+    this.keys.position.set(-0.24, -0.02, 0.26);
+    mesh(this.keys, new THREE.TorusGeometry(0.061, 0.012, 5, 12), brass, 0, -0.045, 0);
+    for (const side of [-1, 1]) {
+      box(this.keys, brass, side * 0.033, -0.16, 0, 0.018, 0.15, 0.018);
+      box(this.keys, brass, side * 0.033 + 0.014, -0.23, 0, 0.047, 0.027, 0.018);
+    }
     this.head = new THREE.Group();
     const hood = mesh(this.head, new THREE.SphereGeometry(0.29, 9, 7), trimMat, 0, 0.016, -0.05);
     hood.scale.set(1.07, 1.24, 0.99);
@@ -63,6 +74,16 @@ export class EnemyView {
     for (const side of [-1, 1]) {
       box(this.head, trimMat, side * 0.077, 0.037, 0.236, 0.093, 0.072, 0.032);
       box(this.eyes, this.faceCalm, side * 0.077, 0.038, 0.257, 0.041, 0.021, 0.013);
+    }
+    // Crooked bellhop cap and brass grille make the mask readable at a distance.
+    const cap = mesh(this.head, new THREE.CylinderGeometry(0.27, 0.24, 0.17, 12), coatMat, 0, 0.30, -0.025);
+    cap.rotation.z = -0.13;
+    const band = mesh(this.head, new THREE.CylinderGeometry(0.265, 0.26, 0.035, 12), brass, 0, 0.245, -0.025);
+    band.rotation.z = cap.rotation.z;
+    box(this.head, brass, 0, 0.30, 0.247, 0.083, 0.083, 0.025).rotation.z = Math.PI / 4;
+    for (const side of [-1, 1]) {
+      box(this.head, trimMat, side * 0.085, 0.096, 0.245, 0.147, 0.032, 0.026).rotation.z = side * 0.29;
+      box(this.head, brass, side * 0.054, -0.127, 0.253, 0.014, 0.094, 0.012);
     }
     this.head.add(this.eyes);
     this.head.position.set(0, 2.40, 0.035);
@@ -134,11 +155,14 @@ export class EnemyView {
   }
 
   update(dt: number, e: { x: number; z: number; yaw: number; ai: number }, t: number): void {
+    const travel = Math.hypot(e.x - this.group.position.x, e.z - this.group.position.z);
     this.group.position.set(e.x, 0, e.z);
     this.group.rotation.y = e.yaw;
 
-    const speedLike = e.ai === 2 ? 1 : e.ai === 1 ? 0.55 : e.ai === 3 || e.ai === 5 ? 0.1 : 0.3;
-    this.sway += dt * (2.2 + speedLike * 4);
+    const distance = travel < 1.5 ? travel : 0;
+    const speedLike = Math.min(1, distance / Math.max(0.001, dt * 3.5));
+    this.sway += distance * 2.3;
+    this.keys.rotation.z = Math.sin(this.sway + 0.4) * 0.42 * speedLike;
     const sw = Math.sin(this.sway);
 
     // lurching walk
@@ -150,7 +174,7 @@ export class EnemyView {
     this.armR.rotation.x = sw * 0.4 * speedLike;
 
     // lantern swings and dims/brightens with intent
-    this.lantern.rotation.z = sw * 0.35;
+    this.lantern.rotation.z = sw * 0.35 * speedLike + Math.sin(t * 1.8) * 0.04;
     const flare = e.ai === 3 ? 2.4 : e.ai === 2 ? 1.5 : 1;
     this.lanternLight.intensity = (12 + Math.sin(t * 5) * 2) * flare;
     this.eyes.scale.y = e.ai === 3 ? 1.65 : 1;
