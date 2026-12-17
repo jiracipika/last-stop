@@ -36,6 +36,42 @@ function canvasTex(size: number, draw: (ctx: CanvasRenderingContext2D, s: number
   return tex;
 }
 
+// Periodic noise layers keep damp patches continuous across repeated tiles.
+// Bake once into the source canvas so cloned texture repeats share the result.
+function weather(tex: THREE.CanvasTexture, seed: number, strength: number, streak = false): void {
+  const random = mulberry32(seed);
+  const canvas = tex.image as HTMLCanvasElement;
+  const ctx = canvas.getContext("2d")!;
+  const size = canvas.width;
+  const grain = document.createElement("canvas");
+  const brush = grain.getContext("2d")!;
+  ctx.save();
+  ctx.globalCompositeOperation = "soft-light";
+  for (const frequency of [5, 13, 41, 128, 256]) {
+    const rows = streak ? Math.max(3, Math.round(frequency / 5)) : frequency;
+    grain.width = frequency + 2;
+    grain.height = rows + 2;
+    const samples = new Uint8Array(frequency * rows);
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.floor(random() * 235);
+    const layer = brush.createImageData(grain.width, grain.height);
+    for (let y = 0; y < grain.height; y++) {
+      for (let x = 0; x < grain.width; x++) {
+        const v = samples[(y % rows) * frequency + x % frequency]!;
+        const offset = (y * grain.width + x) * 4;
+        layer.data[offset] = v;
+        layer.data[offset + 1] = v;
+        layer.data[offset + 2] = v + 5;
+        layer.data[offset + 3] = 255;
+      }
+    }
+    brush.putImageData(layer, 0, 0);
+    ctx.globalAlpha = strength * (frequency < 40 ? 1 : 0.65);
+    ctx.drawImage(grain, 1, 1, frequency, rows, 0, 0, size, size);
+  }
+  ctx.restore();
+  tex.needsUpdate = true;
+}
+
 /** soft radial blob (stains, damp, grime) */
 function blob(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string, alpha: number): void {
   const g = ctx.createRadialGradient(x, y, r * 0.15, x, y, r);
@@ -492,6 +528,17 @@ export function buildTextures(): Tex {
     return tex;
   };
 
+  weather(asphalt, 8821, 0.38);
+  weather(concrete, 9320, 0.35);
+  weather(gravel, 1873, 0.42);
+  weather(plaster, 1348, 0.28, true);
+  weather(wood, 2738, 0.33, true);
+  weather(garageSteel, 3119, 0.32, true);
+  weather(metalWorn, 3842, 0.38, true);
+  weather(corrugated, 2281, 0.36, true);
+  weather(vanPaint, 4783, 0.16, true);
+  weather(junkerTeal, 1833, 0.35, true);
+  weather(primerCar, 9132, 0.34);
   const upholstery = buildWorkwearTexture();
   return { upholstery, asphalt, gravel, plaster, garageSteel, concrete, vinyl, carpet, wood, corrugated, metalWorn, vanPaint, junkerTeal, primerCar, rep, decal };
 }

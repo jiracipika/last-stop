@@ -155,3 +155,14 @@ unless noted). Tiles at consistent world scale: floors 4 m/tile, walls ~4 m/tile
   Title screen: shipped 2026-11-06 as the in-engine attract-mode backdrop (auto-playing lot
   camera behind the clipboard).
 
+
+## After-dark materials and shadows
+
+The storm drains and vending grilles use original Sculta models. From the repository root, regenerate the two bundled OBJ files with Sculta 0.4:
+
+```sh
+sculta eval --strict --out art/sculta/storm-drain.obj art/sculta/storm-drain.sculta
+sculta eval --strict --out art/sculta/vent.obj art/sculta/vent.sculta
+```
+
+World3D projects worn iron onto the plates in their original XY plane before placing them. Texture generation adds seeded multiscale grain, damp patches and vertical streaks. High quality adds a 2048² directional moon shadow map. All tiers draw surface contact with a single instanced batch of elliptical Gaussian splats. These approximate ground contact on the flat lot and room floors.

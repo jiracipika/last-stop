@@ -3,6 +3,7 @@
 // it boots once at the title (no room state) and the SAME canvas / WebGL
 // context / World3D then serves the whole session — joining only hands the
 // camera from the attract path to the gameplay path (see setAttract).
+import { ContactShadows } from "./contactShadows.js";
 import * as THREE from "three";
 import {
   vanLocalToWorld, vanWorldToLocal, vanRearHandles, AABB, HIDE, doorAabb, ITEM_DEFS, PLAYER, VAN, CARRY, dist2d, clamp,
@@ -101,6 +102,13 @@ const ATTRACT_LOOP_LEN = ATTRACT_PATH.reduce((s, p) => s + p.dur, 0); // 50 s
 /** Checkpoint gates for the drive-in course: two posts + a crossbar + a
  *  hanging flag per stage, plus the parking ring at the lot spot. Unlit
  *  materials so they read at night; recolored per-frame by stage progress. */
+function enableShadows(object: THREE.Object3D): void {
+  if (object instanceof THREE.Mesh && !object.material.transparent && !object.material.isMeshBasicMaterial) {
+    object.castShadow = true;
+    object.receiveShadow = true;
+  }
+}
+
 function buildCourseGates(course: MapDef["course"]): THREE.Group {
   const root = new THREE.Group();
   const mkGate = (x: number, z: number) => {
@@ -271,6 +279,7 @@ export class Engine {
   // scene-wide night fill (see NIGHT_* constants); recolored per site
   private ambient: THREE.AmbientLight;
   private moon: THREE.DirectionalLight;
+  private readonly contacts = new ContactShadows();
   private hemi: THREE.HemisphereLight;
 
   constructor(canvas: HTMLCanvasElement, net: Net, store: HudStore, settings: QualitySettings) {
@@ -288,7 +297,14 @@ export class Engine {
     this.scene.add(this.ambient);
     this.moon = new THREE.DirectionalLight(NIGHT_MOON, NIGHT_MOON_I);
     this.moon.position.set(40, 60, -50);
-    this.scene.add(this.moon);
+    this.scene.add(this.moon, this.contacts.mesh);
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.moon.shadow.mapSize.set(2048, 2048);
+    Object.assign(this.moon.shadow.camera, { left: -49, right: 49, bottom: -49, top: 49, near: 1, far: 155 });
+    this.moon.shadow.camera.updateProjectionMatrix();
+    this.moon.shadow.normalBias = 0.035;
+    this.moon.shadow.bias = -0.00018;
+    this.moon.shadow.radius = 2;
     this.hemi = new THREE.HemisphereLight(0x3a4a66, 0x1c1f26, 0.5);
     this.scene.add(this.hemi);
 
@@ -300,6 +316,9 @@ export class Engine {
     this.cartView = new CartView(this.world3d.textureKit, this.workwear);
     this.scene.add(this.cartView.group);
     this.scene.add(this.enemyView.group);
+    for (const model of [this.vanView, this.cartView, this.enemyView]) {
+      model.group.traverse(enableShadows);
+    }
     this.courseGates = buildCourseGates(this.world3d.map.course);
     this.scene.add(this.courseGates);
     this.applySiteTheme();
@@ -443,6 +462,8 @@ export class Engine {
     this.renderer.setPixelRatio(q === "low" ? Math.min(1, dpr * 0.75) : q === "medium" ? Math.min(1.25, dpr) : dpr);
     const fog = this.scene.fog as THREE.FogExp2;
     fog.density = q === "low" ? 0.03 : 0.021;
+    this.renderer.shadowMap.enabled = q === "high";
+    this.moon.castShadow = q === "high";
     this.world3d.setQuality(q);
     this.resize();
   }
@@ -528,6 +549,8 @@ export class Engine {
     this.workwear.dispose();
     for (const av of this.avatars.values()) av.dispose();
     for (const view of this.itemViews.values()) view.dispose();
+    this.contacts.dispose();
+    this.moon.shadow.dispose();
     this.renderer.dispose();
   }
 
@@ -1304,6 +1327,25 @@ export class Engine {
     if (this.fovPunch > 0) this.fovPunch = Math.max(0, this.fovPunch - dt * 4.5);
     this.pushFloaters();
 
+    this.contacts.begin(this.map);
+    const van = this.vanView.group;
+    const cart = this.cartView.group;
+    this.contacts.add(van.position.x, van.position.z, 2.5, 5.3, van.rotation.y);
+    this.contacts.add(cart.position.x, cart.position.z, 1.6, 2.5, cart.rotation.y);
+    const enemy = this.enemyView.group;
+    if (enemy.visible) this.contacts.add(enemy.position.x, enemy.position.z, 1.2, 0.95, enemy.rotation.y);
+    if (st) {
+      for (const [sid, avatar] of this.avatars) {
+        const player = st.players.get(sid);
+        if (!player || player.hidden || player.seat || player.y > 0.45) continue;
+        const pos = avatar.group.position;
+        this.contacts.add(pos.x, pos.z, 0.78, player.downed || player.dead ? 1.7 : 0.64, avatar.group.rotation.y);
+      }
+      for (const item of this.itemViews.values()) {
+        const pos = item.group.position;
+        if (item.group.visible && pos.y < 1) this.contacts.add(pos.x, pos.z, 0.68, 0.58);
+      }
+    }
     this.renderer.render(this.scene, this.camera);
 
     // HUD push at ~12 Hz
@@ -1416,6 +1458,7 @@ export class Engine {
         }
         av = new AvatarView(sid, p.color, p.nick, p.hat, p.gear, this.workwear);
         this.avatars.set(sid, av);
+        av.group.traverse(enableShadows);
         this.scene.add(av.group);
       }
       const pose = {
@@ -1466,6 +1509,7 @@ export class Engine {
         view = new ItemView(id, it.defId);
         this.itemViews.set(id, view);
         view.group.position.set(it.x, it.y, it.z);
+        view.group.traverse(enableShadows);
         this.scene.add(view.group);
       }
       // A dropped pack item can reappear across the map from its last visible pose.

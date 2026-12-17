@@ -8,6 +8,9 @@
 // and clutter come from the site's data; the hand-placed furniture lives in the
 // per-site dressing builders at the bottom of this file. Engine.swapSite()
 // rebuilds the instance when a room opens on another site.
+import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
+import drainSource from "../../../../art/sculta/storm-drain.obj?raw";
+import ventSource from "../../../../art/sculta/vent.obj?raw";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {
@@ -43,7 +46,7 @@ interface Flicker {
 interface BakeBucket {
   geos: THREE.BufferGeometry[];
   meshes: THREE.Mesh[];
-  mat: THREE.MeshLambertMaterial | THREE.MeshBasicMaterial;
+  mat: THREE.Material;
 }
 
 // STORM CELL: distant lightning. The flash is a cold sky-wide hemisphere
@@ -149,6 +152,7 @@ export class World3D {
 
   private build(): void {
     this.buildGround();
+    this.buildIronwork();
     this.buildWalls();
     this.buildRoomsAndRoofs();
     this.buildDoors();
@@ -268,7 +272,15 @@ export class World3D {
       let bucket = buckets.get(key);
       if (!bucket) {
         const baseMap = map ? baseOf.get(map.source.uuid) ?? map : null;
-        const mat = lambert
+        const damp = baseMap === this.tex.asphalt || baseMap === this.tex.concrete;
+        const metal = baseMap === this.tex.metalWorn || baseMap === this.tex.corrugated || baseMap === this.tex.garageSteel;
+        const mat = lambert && (damp || metal)
+          ? new THREE.MeshStandardMaterial({
+              vertexColors: true, map: baseMap, bumpMap: baseMap,
+              bumpScale: damp ? 0.038 : 0.018, metalness: metal ? 0.38 : 0.04,
+              roughness: baseMap === this.tex.asphalt ? 0.51 : 0.72,
+            })
+          : lambert
           ? new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: flat, map: baseMap })
           : new THREE.MeshBasicMaterial({ vertexColors: true, map: baseMap });
         this.disposables.push({ mat, tex: baseMap ?? undefined });
@@ -290,10 +302,7 @@ export class World3D {
       // bake tint into vertex colors; src.color is already linear working space
       const n = geo.getAttribute("position").count;
       const colors = new Float32Array(n * 3);
-      // Indoor grade: nothing casts shadows, so the scene-wide night fill and
-      // the moon would leak straight through the roofs and light every room
-      // like noon. Scenery standing inside a room gets its tint halved, which
-      // hands the interior back to its own tubes and bulbs.
+      // Keep interior contrast on tiers without moon shadow maps.
       const px = mesh.position.x;
       const pz = mesh.position.z;
       const indoor = this.map.rooms.some((r) => px > r.x0 - 0.2 && px < r.x1 + 0.2 && pz > r.z0 - 0.2 && pz < r.z1 + 0.2);
@@ -311,6 +320,7 @@ export class World3D {
       const merged = mergeGeometries(bucket.geos, false);
       if (!merged) continue; // attribute mismatch would be a bug; keep originals
       const baked = new THREE.Mesh(merged, bucket.mat);
+      baked.castShadow = baked.receiveShadow = key.startsWith("L|");
       baked.name = `baked.${key}.${bucket.meshes.length}`;
       this.group.add(baked);
       this.disposables.push({ geo: merged });
@@ -376,6 +386,45 @@ export class World3D {
   }
 
   // ------------------------------------------------------------------ ground
+  private buildIronwork(): void {
+    // Sculta exports Z-up. Keep the vent upright and turn the drain face skyward.
+    const loader = new OBJLoader();
+    const iron = new THREE.MeshStandardMaterial({
+      map: this.tex.metalWorn, bumpMap: this.tex.metalWorn, bumpScale: 0.022,
+      color: 0x998675, roughness: 0.65, metalness: 0.48,
+    });
+    this.disposables.push({ mat: iron });
+    const plate = (source: string) => {
+      const part = loader.parse(source).children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
+      const geo = part.geometry;
+      part.material.dispose();
+      const pos = geo.getAttribute("position");
+      const uv = new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2);
+      for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i) + 0.5, pos.getY(i) + 0.5);
+      geo.setAttribute("uv", uv);
+      this.disposables.push({ geo });
+      return geo;
+    };
+    const grate = plate(drainSource);
+    const vent = plate(ventSource);
+    const backing = this.solid(0x0b0c10);
+    const road = this.map.road;
+    for (let x = road.x0 + 6; x < road.x1; x += 14) {
+      const z = road.z1 - 0.8;
+      const drain = new THREE.Mesh(grate, iron);
+      drain.rotation.x = -Math.PI / 2;
+      drain.position.set(x, 0.013, z);
+      drain.receiveShadow = true;
+      this.group.add(drain, this.sbox(1.27, 0.013, 0.67, backing, x, 0.012, z));
+    }
+    for (const p of this.map.props) {
+      if (p.kind !== "vending") continue;
+      const panel = new THREE.Mesh(vent, iron);
+      panel.position.set(p.x, 0.33, p.z + p.d / 2 + 0.03);
+      this.group.add(panel, this.sbox(0.69, 0.35, 0.02, backing, p.x, 0.33, panel.position.z - 0.019));
+    }
+  }
+
   private buildGround(): void {
     const th = this.theme;
     const road = this.map.road;
