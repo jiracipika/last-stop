@@ -67,6 +67,13 @@ export class Net {
     return this.local?.player.sid ?? this.room?.sessionId ?? "";
   }
 
+  /** The in-browser sim behind "Play solo locally" (null in a network room).
+   *  The engine switches its input cadence, prediction glue and interpolation
+   *  delay on this: same thread means no wire to compensate for. */
+  get localSolo(): LocalSolo | null {
+    return this.local;
+  }
+
   static code(): string {
     const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     const buf = new Uint8Array(5);

@@ -19,7 +19,8 @@ import { AvatarView } from "./avatars.js";
 import { buildWorkwearTexture } from "./textures.js";
 import { ItemView } from "./items3d.js";
 import { Predictor } from "./predict.js";
-import { InputManager, type ActionKind } from "./input.js";
+import { LOCAL_INTERP_DELAY_MS } from "./localTiming.js";
+import { InputManager, type ActionKind, type FrameInput } from "./input.js";
 import { audio } from "./audio.js";
 import { paletteMode } from "./palette.js";
 import type { Net, Ev } from "../net.js";
@@ -996,13 +997,20 @@ export class Engine {
   }
 
   // ------------------------------------------------------------ feel helpers
+  /** How far behind the newest state the interpolated entities render: the
+   *  network's 120 ms jitter buffer, or one tick for a local sim (see
+   *  LOCAL_INTERP_DELAY_MS for why one tick and not zero). */
+  private get interpDelayMs(): number {
+    return this.net.localSolo ? LOCAL_INTERP_DELAY_MS : INTERP_DELAY_MS;
+  }
+
   /** Caretaker strike: 90 ms of hit-stop + a lens punch. The world's
    *  interpolated entities freeze on the pinned patch time while input and
    *  prediction keep flowing — the hit READS before the hurt. */
   impactHitStop(): void {
     const now = performance.now();
     this.hitstopUntil = now + 90;
-    this.hitstopPinAt = now - INTERP_DELAY_MS;
+    this.hitstopPinAt = now - this.interpDelayMs;
     this.fovPunch = 1;
   }
 
@@ -1264,7 +1272,15 @@ export class Engine {
     const dt = Math.min(0.05, Math.max(0, frameSeconds));
     this.lastFrame = now;
     const t = now / 1000;
-    if (this.net.advanceLocal(Math.min(0.15, Math.max(0, frameSeconds)))) this.lastPatchAt = now;
+    // Local solo clamps its own catch-up (LOCAL_MAX_FRAME_S): the sim must
+    // keep wall-clock time on slow frames like the real server does. Its
+    // input is handed over FIRST, so the ticks here and the predictor in
+    // stepSelf integrate the same input over the same frame, and a fresh
+    // patch is stamped at the tick boundary itself — the interpolation
+    // buffers extrapolate across the remainder instead of lagging a frame.
+    const local = this.net.localSolo;
+    if (local) this.feedLocalInput();
+    if (this.net.advanceLocal(frameSeconds)) this.lastPatchAt = local ? now - local.remainder * 1000 : now;
     const st = this.net.state;
 
     this.fpsAcc += Math.max(0, frameSeconds);
@@ -1288,7 +1304,7 @@ export class Engine {
       }
       const me = st.players.get(this.net.sid);
       if (me) {
-        this.stepSelf(dt, st, me);
+        this.stepSelf(dt, st, me, frameSeconds);
         this.scanTarget(st, me);
       }
       this.syncEntities(dt, st, t, now);
@@ -1356,8 +1372,10 @@ export class Engine {
     }
   }
 
-  private stepSelf(dt: number, st: RoomState, me: PlayerState): void {
-    const fi = this.input.frame();
+  /** The held-interact target only lives while E is held by a player who can
+   *  act: dropping it here is what tells the sim (via the next input packet)
+   *  that the hold ended. */
+  private refreshHold(st: RoomState, me: PlayerState, fi: FrameInput): void {
     const playing = st.phase === "arrive" || st.phase === "scavenge" || st.phase === "escape";
     if (!fi.interact || !playing || me.seat || me.dead || me.downed || me.hidden) {
       if (this.heldTarget || this.store.state.progress) {
@@ -1365,6 +1383,46 @@ export class Engine {
         this.store.set({ progress: 0, progressKind: "" });
       }
     }
+  }
+
+  /** One frame's input snapshot: what the wire carries in a network room and
+   *  what the local sim is handed at the top of the frame. */
+  private inputPacket(fi: FrameInput, playing: boolean, seat: number, seq: number): Record<string, unknown> {
+    return {
+      mx: fi.mx,
+      mz: fi.mz,
+      yaw: fi.yaw,
+      pitch: fi.pitch,
+      sprint: fi.sprint,
+      jump: playing && seat === 0 && fi.jump,
+      brake: playing && seat > 0 && fi.brake,
+      interact: !!this.heldTarget,
+      interactTarget: this.heldTarget?.id ?? "",
+      interactKind: this.heldTarget?.kind ?? "",
+      stabilize: fi.stabilize,
+      seq,
+    };
+  }
+
+  /** Local solo only, at the very top of the frame BEFORE the sim ticks: no
+   *  wire, no send cadence — every frame's input reaches the sim at once.
+   *  (The 20 Hz cadence quantized its timeline and made every direction
+   *  change swim; feeding after the tick added a frame of steering lag.) */
+  private feedLocalInput(): void {
+    const st = this.net.state;
+    const me = st?.players.get(this.net.sid);
+    if (!st || !me) return;
+    const fi = this.input.frame();
+    const playing = st.phase === "arrive" || st.phase === "scavenge" || st.phase === "escape";
+    this.refreshHold(st, me, fi);
+    this.net.sendInput(this.inputPacket(fi, playing, me.seat, this.sendSeq));
+  }
+
+  private stepSelf(dt: number, st: RoomState, me: PlayerState, frameSeconds: number): void {
+    const local = this.net.localSolo;
+    const fi = this.input.frame();
+    // (a local sim was already fed this frame's input, hold state included)
+    if (!local) this.refreshHold(st, me, fi);
     if (st.phase === "lobby" || st.phase === "briefing" || st.phase === "results") {
       // lobby/briefing/results: the server teleports the crew at phase flips —
       // keep stepping the predictor here and reconcile slingshots the body
@@ -1381,8 +1439,17 @@ export class Engine {
       const speed = this.predictor.speedFor(st, this.net.sid, fi);
       // gates the stop-slide (server parity): hauling cargo OR a body
       this.predictor.carrying = me.carrying || me.carryBody;
-      this.predictor.reconcile(me.x, me.z, me.inputSeq, st.now);
-      this.predictor.step(dt, fi, speed);
+      if (local) {
+        // same thread: the sim ticked at the top of THIS frame loop on this
+        // frame's input, so its body is fact — finish the frame up to the
+        // tick, adopt it, cover the remainder (no 20 %-per-tick drag, no ack
+        // to wait for; see LocalSolo.track). The frame's real length, not the
+        // 0.05 s feel clamp, so slow frames still move the body full speed.
+        local.track(this.predictor, frameSeconds, fi, speed);
+      } else {
+        this.predictor.reconcile(me.x, me.z, me.inputSeq, st.now);
+        this.predictor.step(dt, fi, speed);
+      }
       // hard contact with a wall/prop: the predictor reports how much velocity
       // the collision resolve stripped this tick — slam it as a soft thud
       this.bumpCd -= dt;
@@ -1410,25 +1477,20 @@ export class Engine {
     // counter: the packet's seq tags the predictor's ring, the server acks it
     // back through PlayerState.inputSeq, and reconcile() compares the same
     // instant on both ends instead of racing past the ring's window.
+    // Local solo already handed this frame's input over at the top of the
+    // frame (feedLocalInput): nothing left to ship.
+    if (local) {
+      // the jump latch clears once the sim has the press (fed this frame)
+      if (fi.jump) this.input.jumpQueued = false;
+      return;
+    }
+    const playing = st.phase === "arrive" || st.phase === "scavenge" || st.phase === "escape";
     this.sendAcc += dt;
     if (this.sendAcc + 1e-9 >= 0.05) {
       this.sendAcc = Math.max(0, this.sendAcc - 0.05);
       this.sendSeq += 1;
       this.predictor.inputSeq = this.sendSeq;
-      this.net.sendInput({
-        mx: fi.mx,
-        mz: fi.mz,
-        yaw: fi.yaw,
-        pitch: fi.pitch,
-        sprint: fi.sprint,
-        jump: playing && me.seat === 0 && fi.jump,
-        brake: playing && me.seat > 0 && fi.brake,
-        interact: !!this.heldTarget,
-        interactTarget: this.heldTarget?.id ?? "",
-        interactKind: this.heldTarget?.kind ?? "",
-        stabilize: fi.stabilize,
-        seq: this.sendSeq,
-      });
+      this.net.sendInput(this.inputPacket(fi, playing, me.seat, this.sendSeq));
       // the jump latch cleared only once a packet has actually carried it —
       // frame() used to eat presses between sends and the server never saw them
       if (fi.jump) this.input.jumpQueued = false;
@@ -1443,7 +1505,7 @@ export class Engine {
     const k = 1 - Math.exp(-12 * dt); // frame-rate independent item smoothing
     // hit-stop pins the interpolation clock: remote crew, the enemy, the van
     // and the cart all hold their last patch pose for the freeze window
-    const renderAt = performance.now() < this.hitstopUntil ? this.hitstopPinAt : nowMs - INTERP_DELAY_MS;
+    const renderAt = performance.now() < this.hitstopUntil ? this.hitstopPinAt : nowMs - this.interpDelayMs;
     const cam = { x: this.camera.position.x, z: this.camera.position.z, yaw: this.input.yaw };
     // players
     const seen = new Set<string>();
@@ -1840,8 +1902,8 @@ export class Engine {
       const cart = SEAT.isCart(me.seat);
       const seat = cart ? CART.SEATS[me.seat - SEAT.CART_DRIVER]! : VAN.SEATS[me.seat - 1]!;
       const v = cart
-        ? this.cartBuf.sample(nowMs - INTERP_DELAY_MS) ?? st.cart
-        : this.vanBuf.sample(nowMs - INTERP_DELAY_MS) ?? st.van;
+        ? this.cartBuf.sample(nowMs - this.interpDelayMs) ?? st.cart
+        : this.vanBuf.sample(nowMs - this.interpDelayMs) ?? st.van;
       ({ x: cx, z: cz } = vanLocalToWorld(v, seat.x, seat.z));
       cy = cart ? 1.39 : 1.77;
       if (this.cameraSeat !== me.seat) {

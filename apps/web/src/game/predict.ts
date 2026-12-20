@@ -117,8 +117,11 @@ export class Predictor {
     const visKeep = Math.exp(-14 * dt);
     this.visX *= visKeep;
     this.visZ *= visKeep;
-    if (Math.abs(this.visX) < 0.004) this.visX = 0;
-    if (Math.abs(this.visZ) < 0.004) this.visZ = 0;
+    // 0.5 mm, not 4: the cut-off snaps the rest of the offset away in one
+    // frame, and a 4 mm skip is a whole quarter of a 144 Hz walking frame
+    // (it measured as a one-frame +0.9 m/s speed blip in the local solo loop)
+    if (Math.abs(this.visX) < 0.0005) this.visX = 0;
+    if (Math.abs(this.visZ) < 0.0005) this.visZ = 0;
     this.ring.push({ seq: this.inputSeq, x: this.body.x, z: this.body.z });
     if (this.ring.length > 150) this.ring.shift();
   }
@@ -164,6 +167,40 @@ export class Predictor {
       if (sample.seq < entry.seq) continue;
       sample.x += dx;
       sample.z += dz;
+    }
+    this.visX = clampVis(this.visX - dx);
+    this.visZ = clampVis(this.visZ - dz);
+  }
+
+  /** Same-thread play (LocalSolo.track): the authoritative sim ticked inside
+   *  THIS frame loop, so its body is where this player is — no ring lookup, no
+   *  ack to wait for. Take its ground truth exactly (position, velocity) and
+   *  park any difference from the prediction in the render offset, so a key
+   *  change that landed mid-tick reads as a drift rather than a snap.
+   *  Teleport-class jumps hard-cut exactly like the network path.
+   *
+   *  Height stays PREDICTED: the sim lifts off at its tick boundary, this
+   *  body the frame Space was pressed, so adopting y popped the eye up to a
+   *  tick of flight (14 cm in one frame at 144 Hz). The arc is the same
+   *  either way and nothing in the sim reads a walking player's height. The
+   *  one exception is a sim already airborne while this body is grounded — a
+   *  press the tick caught first — whose arc is taken so it is never lost. */
+  adopt(auth: Body): void {
+    const dx = auth.x - this.body.x;
+    const dz = auth.z - this.body.z;
+    if (dx * dx + dz * dz > 9) {
+      // teleport-class (respawn, seat, hide spot): hard cut, no glide
+      this.reset(auth.x, auth.z, this.yaw);
+      return;
+    }
+    this.body.x = auth.x;
+    this.body.z = auth.z;
+    this.body.vx = auth.vx;
+    this.body.vz = auth.vz;
+    if (!auth.grounded && this.body.grounded) {
+      this.body.y = auth.y;
+      this.body.vy = auth.vy;
+      this.body.grounded = false;
     }
     this.visX = clampVis(this.visX - dx);
     this.visZ = clampVis(this.visZ - dz);

@@ -14,6 +14,9 @@
     // runs it — tsc just can't nest the web package under src/. The imported
     // predict.ts is typechecked by the web package's own tsc.
     "src/test/predict.test.ts",
+    // Drives the real web LocalSolo + Predictor through the engine's local
+    // frame protocol (no DOM deps); same rootDir reason as above.
+    "src/test/localsolo.test.ts",
     // Runs the real web targeting method without creating a renderer.
     "src/test/client-target.test.ts"
   ]

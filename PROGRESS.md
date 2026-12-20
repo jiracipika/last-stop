@@ -2,7 +2,67 @@
 
 One complete, replayable mission first; then expand. This file is the resume point.
 
-## Status: first release playable end-to-end (2026-11-05) — art slice 1 + hiding/customization + presence/content + feel/perf/debrief + debrief-data/audio-vocab/modifiers + chaseSid/storm + title/presets/balance + co-op-presence/loot + balance-cap/perf/personnel + briefing/polish + netcode-smoothing/hide-visibility + pull-away/QoL + late-crew + playability + remote-entity-interp + night-shift-ui-craft slices (2026-11-06/21) + night-grade/sites/solo slice (2026-11-29)
+## Status: first release playable end-to-end (2026-11-05) — art slice 1 + hiding/customization + presence/content + feel/perf/debrief + debrief-data/audio-vocab/modifiers + chaseSid/storm + title/presets/balance + co-op-presence/loot + balance-cap/perf/personnel + briefing/polish + netcode-smoothing/hide-visibility + pull-away/QoL + late-crew + playability + remote-entity-interp + night-shift-ui-craft slices (2026-11-06/21) + night-grade/sites/solo slice (2026-11-29) + local-solo time/input/camera fix (2026-12-20)
+
+### Local solo time + input + camera — "singleplayer is slow and rubberbandy" (2026-12-20) — done
+
+Playtest report: "when in singleplayer i think the server in singleplayer is really slow and
+rubberbandy". It was: **Play solo locally** runs the authoritative `World` inside the
+browser's frame loop, and that loop had four timing faults the real server never has. Every
+number below is measured by replaying the engine's frame loop (old `f1adab7` vs this one)
+over the real `LocalSolo` + `Predictor` (`apps/server/src/test/localsolo.test.ts`).
+
+- **Fault 1 (verified): the local sim was frame-capped.** `LocalSolo.advance` clamped its
+  catch-up to 0.15 s per frame, so below ~7 fps the WHOLE world ran in slow motion — 0.75x at
+  5 fps, 0.30x at 2 fps (by the same cap: 0.25x at 1.7 fps): enemies, van, shift clock. The
+  sim now follows the wall clock, capped at 2 s per frame (`LOCAL_MAX_FRAME_S`, reached only
+  after a hidden tab or system sleep; a tick costs ~0.05 ms).
+- **Fault 2 (verified): the predictor dragged.** Its own 0.05 s `dt` clamp moved the body at
+  0.67 m/s (true 3.2) at 2 fps, and the network ring reconcile then yanked it up to ~50 cm
+  per tick. Local play now feeds input at the TOP of every frame (before the ticks) and
+  glues the predictor to the sim (`LocalSolo.track`): step its share of the frame up to the
+  tick boundary, `Predictor.adopt()` the authoritative body (any difference parks in the
+  decaying render offset, teleports still hard-cut), look ahead the rest.
+- **Fault 3 (verified): input shipped on the 20 Hz wire cadence**, 50-500 ms after the key
+  press — 33-46 cm of path deviation under direction changes. Now 0-28 ms (one tick).
+- **Fault 4 (verified): the driver's camera carried the network's 120 ms interpolation
+  delay** — steer-to-screen 150-167 ms, and every solo round opens in the driver's seat.
+  Local play now trails by ONE tick (`LOCAL_INTERP_DELAY_MS`): 28-33 ms. Zero was measured
+  worse: the first steering tick then lands in a single frame (4.3-4.8 deg at once).
+- **Before -> after** (144, 60, 30, 20, 10, 5, 2 fps): sim rate 0.30x -> 1.00x at 2 fps; body
+  speed 0.67 -> frame-true at 2 fps; off-path at 10 fps 74-89 cm -> 0; per-tick correction
+  20 % of the error every tick -> exactly 0 at 30/10/5/2 fps and <= 5.3 cm at 144/60/20;
+  settled view-speed error 0.12-0.16 m/s; never a frame moving against the sim.
+- Found while measuring: adopting the sim's y popped the eye 11-14 cm at 144 Hz (the sim lifts
+  off at its tick boundary, the predictor on the press frame) — height stays predicted, the
+  arc is taken only when the sim is already airborne. The 4 mm render-offset cut-off skipped
+  6 mm in one 144 Hz frame (+0.9 m/s blip) — now 0.5 mm.
+- **Tests**: `localsolo.test.ts` **31/31** — wall-clock time, real speed, no drag, input
+  latency, jumps (five tick phases), driver camera, at the frame rates above. Mutation-checked:
+  restoring the 0.15 s cap, zero camera delay, 120 ms delay, adopt-before-prestep and
+  adopt-y each fail at least one test; code restored.
+- **Real browser** (headless Chromium, the engine's own loop, timing by rAF timestamps):
+  software GL 1.2-3.1 fps and hardware iGPU 21-52 fps — sim rate 0.996-1.007x wall clock in
+  all four runs, steering on screen within one frame, turn rate 1.00-1.02x even per frame
+  (1.13x once, while the van scraped a prop and the sim itself turned faster), 0 frames
+  moving against the sim, no page errors.
+- **Honest findings, not fixed here:**
+  - **A software-rendered WebGL session is the real frame-rate killer.** The remote-desktop X
+    session on the dev machine has no GPU (llvmpipe), and headless Chromium without GPU
+    access runs this game at 1.2-3.1 fps at 1280×800 whatever the preset. The same machine's
+    Intel UHD 630 with hardware GL: 46 fps Low / 24 Medium / 21 High at 1600×1200 (headless
+    Chromium, `--use-angle=vulkan`; not tried in a real desktop Chrome). Follow-up: pick the
+    default quality tier from the WebGL renderer string (software -> Low).
+  - The NETWORK predictor keeps its 0.05 s `dt` clamp: the half-speed-below-20-fps class of
+    problem still exists in multiplayer on a very slow machine. Untouched.
+  - The local sim keeps ticking while the pause menu is open in local solo.
+- **Gate (2026-12-20, this tree)**: tsc ×3 clean; build clean; server suite **202/205 on the
+  full run, then 6/6 on a standalone re-run of the one file that failed** (all 3 failures in
+  `carry.test.ts`: one socket-bot walk to the van's rear hit its 30 s cap and the next two
+  tests inherited the stuck bot); e2e **17 passed, 1 flaky (passed on retry), 3 failed**.
+  None of the failures is this change's: the diff has no server or shared-package code,
+  `carry.test.ts` is the suite's first file, and the 3 e2e failures reproduce identically on
+  a clean `f1adab7` worktree. Details and causes under *Known problems*.
 
 ### Night grade + working junker doors + Starlite Drive-In + solo run (2026-11-28/29) — done, ladder untuned
 
@@ -631,7 +691,33 @@ room server on Vercel is quoted in README.md (their WebSocket + duration docs).
   sprint, noise radii, quota strictness. All are constants in `packages/shared/src/constants.ts`.
 - **4-player over WAN untested** — local sockets + browsers only. Consider a playtest deploy
   (Fly.io free tier) and watch patch sizes.
-- Frame-rate not measured on integrated GPUs; `quality` setting exists but unprofiled.
+- Frame-rate measured on one integrated GPU (UHD 630: 46 / 24 / 21 fps for Low / Medium /
+  High at 1600×1200, 2026-12-20); other GPUs unprofiled, and a software-rendered WebGL
+  session runs 1-3 fps at any preset. The default tier is still High — pick it from the
+  renderer string.
+- The network predictor's 0.05 s `dt` clamp halves the local player's speed below 20 fps in
+  multiplayer (the local-solo path no longer has it; `Predictor.step` still does).
+- In local solo the sim keeps ticking while the pause menu is open.
+- **e2e is red on `main` regardless of local solo** (verified 2026-12-20 on a clean `f1adab7`
+  worktree, every attempt): `wardrobe.spec.ts` — `Title.tsx` has rendered two
+  `<details class="title-controls">` since `2d5124c` (2026-12-01) and the spec's locator
+  expects one. `overhaul.spec.ts` ×2 — only under software GL (1-3 fps at 1280×800): that
+  test walker re-aims once per frame, i.e. every 1-2.5 m of travel against a 0.35 m arrival
+  tolerance. Both pass with hardware GL (13.7 s / 10.8 s; `channel: "chromium"` +
+  `--use-angle=vulkan --ignore-gpu-blocklist --enable-gpu`). Nothing blocks those spots: the
+  map has no collider anywhere around the parked van.
+- **`carry.test.ts` walk flake is structural, not only load**: `startMission()` draws a
+  random loot seed every run (`world.ts`), the tests walk to the FIRST matching item in map
+  order, and the walks are capped at 30 s (45 s for two bots' walks in the first test) while
+  legit approaches on this lot measure ~29.6 s. Seen red in 2 of 3 runs today (a different
+  walk each time), 6/6 on the third. Fix options: walk to the nearest item, pin the seed
+  under `LS_TEST_MODE`, or raise the caps.
+- The e2e specs overwrite four tracked `screenshots/*-e2e.png` on every run — decide
+  deliberately whether to commit them.
+- This checkout's `node_modules` is linked from `/tmp/.pnpm-store/v11`, not pnpm's default
+  store. A plain `pnpm install` wants to re-link everything, and `/tmp` may not survive a
+  reboot. Revalidate offline with
+  `pnpm install --frozen-lockfile --offline --store-dir /tmp/.pnpm-store/v11`.
 - Remote entity smoothing is a 12 Hz exponential approach, not buffered interpolation — fine at
   20 Hz patches, but a proper 100 ms replay buffer would polish fast van motion.
 - Two-carrier item yaw snaps when a carrier leaves; blend it.

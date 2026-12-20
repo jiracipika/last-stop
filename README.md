@@ -47,7 +47,10 @@ reachable HTTPS address with WebSocket support or a private VPN shared by the cr
 
 For a single-player run, choose **Play solo locally** on the title screen. Once the
 game page and solo code have loaded, the browser runs the simulation without a game
-server. Progress through the run is tied to the open tab.
+server. Progress through the run is tied to the open tab. The local simulation keeps
+wall-clock time however slow the frame rate gets, reads input on every frame, and renders
+the van one tick (33 ms) behind its sim instead of the network's 120 ms
+(`apps/web/src/game/localTiming.ts`).
 
 ## Live links
 
@@ -222,6 +225,8 @@ e2e/           Playwright browser tests
 - **Fixed timestep + prediction**: the server steps the shared sim at 30 Hz; the client runs the
   *same* step code locally for its own player and reconciles against `inputSeq` acks (snap past
   0.6 m error, blend below). Other entities smooth toward authoritative patches (12 Hz approach).
+  In local solo the sim ticks inside the frame loop instead, so the predictor is glued to it
+  tick by tick (`LocalSolo.track` + `Predictor.adopt`) — no acks to wait for.
 - **Physics**: a custom deterministic kinematic sim (shared package) — bounded velocities, capped
   forces, AABB collision, no rigid-body chaos. Rapier was considered and deliberately skipped:
   determinism + Node deployability + prediction parity matter more here than ragdoll energy
@@ -355,8 +360,23 @@ the frontend — the only env var the client takes is the public server URL.
 
 Not yet verified (honest list): sustained 4-player sessions over a real network (the netcode is
 tested via 4 local sockets + 2 real browsers, not WAN latency), frame-rate on integrated GPUs
-(the quality toggle exists; measure on your hardware), and the million little feel-tuning passes
+other than the one measured (Intel UHD 630, headless Chromium with hardware GL, 1600×1200:
+46 fps on Low, 24 Medium, 21 High — measure on yours), and the million little feel-tuning passes
 only humans can do.
+
+A browser whose WebGL runs in **software** — a remote-desktop session without GPU access, or
+headless Chromium — renders local solo at 1–3 fps at 1280×800 whatever the preset (measured
+1.2–3.1 fps on 2026-12-20; the ~15–20 fps SwiftShader figure above dates from 2026-11-05,
+before the night-grade art). The local sim still keeps real time there, but no code fix makes a
+CPU renderer fast: the browser needs hardware GL. On such a machine `pnpm e2e` also fails
+the two `overhaul.spec.ts` walks — that test walker re-aims once per frame; they pass with
+hardware GL. To see what yours uses, open the console on the game page and read the renderer:
+
+```js
+const gl = document.createElement("canvas").getContext("webgl2");
+const d = gl.getExtension("WEBGL_debug_renderer_info");
+gl.getParameter(d.UNMASKED_RENDERER_WEBGL); // "llvmpipe" / "SwiftShader" = software
+```
 
 ## Known limitations / next steps
 
